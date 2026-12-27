@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use wasmtime_wasi::p2::pipe::MemoryInputPipe;
 
 /// Each execution of a WASM component will gets its own ExecutionConfig, depending on the
@@ -20,7 +18,8 @@ pub struct ExecutionConfig {
 pub struct ResourceLimits {
     pub memory_bytes: Option<usize>,
     pub fuel: Option<u64>,
-    pub timeout: Option<std::time::Duration>,
+    // in milliseconds
+    pub timeout: Option<u64>,
 }
 
 ///TODO: currently we only support allowing or disallowing network access, but in the future we
@@ -156,8 +155,8 @@ impl ExecutionConfig {
         self
     }
 
-    pub fn timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
-        self.limits.timeout = timeout;
+    pub fn timeout(mut self, timeout: u64) -> Self {
+        self.limits.timeout = Some(timeout);
         self
     }
 

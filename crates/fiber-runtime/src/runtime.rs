@@ -12,10 +12,22 @@ impl Runtime {
         let mut config = wasmtime::Config::new();
         config.wasm_component_model(true);
         config.consume_fuel(true);
+        config.epoch_interruption(true);
         let engine = Engine::new(&config)?;
         let mut linker = component::Linker::<ComponentRunState>::new(&engine);
         wasmtime_wasi::p2::add_to_linker_sync(&mut linker)?;
+        let engine_clone = engine.clone();
+        Self::start_epoch_thread(engine_clone);
         Ok(Self { engine, linker })
+    }
+
+    fn start_epoch_thread(engine: Engine) {
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                engine.increment_epoch();
+            }
+        });
     }
 
     pub fn compile(&self, path: impl AsRef<std::path::Path>) -> Result<component::Component> {
@@ -45,6 +57,11 @@ impl Runtime {
         } else {
             store.set_fuel(u64::MAX)?;
         }
+
+        if let Some(timeout) = config.limits.timeout {
+            store.set_epoch_deadline(timeout);
+        }
+
         Ok(store)
     }
 }
