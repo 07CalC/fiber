@@ -7,3 +7,6 @@ cli:
 
 guests: 
 	cargo build -p $(GUESTS) --target $(WASM_TARGET) --release --bins
+
+test: guests
+	cargo test

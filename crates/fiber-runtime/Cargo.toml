@@ -7,3 +7,6 @@ edition = "2024"
 wasmtime = "52.0.1"
 wasmtime-wasi = "52.0.1"
 anyhow.workspace = true
+
+[dev-dependencies]
+tempdir.workspace = true

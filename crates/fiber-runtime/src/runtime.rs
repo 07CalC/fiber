@@ -60,6 +60,8 @@ impl Runtime {
 
         if let Some(timeout) = config.limits.timeout {
             store.set_epoch_deadline(timeout);
+        } else {
+            store.set_epoch_deadline(u64::MAX);
         }
 
         Ok(store)
