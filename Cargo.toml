@@ -7,3 +7,4 @@ members = [
 [workspace.dependencies]
 fiber-runtime = { path = "crates/fiber-runtime" }
 fiber-core = { path = "crates/fiber-core" }
+anyhow = "1.0"

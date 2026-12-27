@@ -455,6 +455,7 @@ version = "0.1.0"
 name = "fiber-runtime"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "wasmtime",
  "wasmtime-wasi",
 ]
