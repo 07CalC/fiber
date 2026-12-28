@@ -6,7 +6,14 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags};
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
+
+/// A deployed namespace identified by a stable ID and a display name.
+pub struct Namespace {
+    pub id: String,
+    pub name: String,
+    environment: Vec<(String, String)>,
+}
 
 /// The active HTTP deployment for a workflow.
 pub struct HttpWorkflow {
@@ -18,16 +25,17 @@ pub struct HttpWorkflow {
     pub database_path: PathBuf,
 }
 
-/// A route and the environment scoped to its workflow's namespace.
+/// A route and its workflow's namespace and environment.
 pub struct ResolvedHttpWorkflow<'a> {
     pub workflow: &'a HttpWorkflow,
+    pub namespace: &'a Namespace,
     pub environment: &'a [(String, String)],
 }
 
 /// An in-memory snapshot of deployed HTTP routes.
 pub struct HttpRegistry {
     routes: HashMap<String, HttpWorkflow>,
-    environments: HashMap<String, Vec<(String, String)>>,
+    namespaces: HashMap<String, Namespace>,
 }
 
 impl HttpRegistry {
@@ -46,17 +54,19 @@ impl HttpRegistry {
         .context("HTTP registry load task failed")?
     }
 
+    /// Look up a namespace by its stable ID, whether or not it has an HTTP route.
+    pub fn namespace(&self, id: &str) -> Option<&Namespace> {
+        self.namespaces.get(id)
+    }
+
     /// Resolve the exact URI path. The caller passes the path without a query.
     pub fn resolve(&self, path: &str) -> Option<ResolvedHttpWorkflow<'_>> {
         let workflow = self.routes.get(path)?;
-        let environment = self
-            .environments
-            .get(&workflow.namespace_id)
-            .map(Vec::as_slice)
-            .unwrap_or_default();
+        let namespace = self.namespace(&workflow.namespace_id)?;
         Some(ResolvedHttpWorkflow {
             workflow,
-            environment,
+            namespace,
+            environment: &namespace.environment,
         })
     }
 
@@ -70,6 +80,7 @@ impl HttpRegistry {
             "Unsupported master database schema version {version}; expected {SCHEMA_VERSION}"
         );
 
+        let namespaces = Self::read_namespaces(&snapshot)?;
         let mut routes = HashMap::new();
         {
             let mut statement = snapshot.prepare(
@@ -92,32 +103,49 @@ impl HttpRegistry {
             })?;
             for row in rows {
                 let (path, workflow) = row?;
+                ensure!(
+                    namespaces.contains_key(&workflow.namespace_id),
+                    "Route '{path}' references unknown namespace '{}'",
+                    workflow.namespace_id,
+                );
                 routes.insert(path, workflow);
             }
         }
 
-        let mut environments: HashMap<String, Vec<(String, String)>> = HashMap::new();
-        {
-            let mut statement = snapshot.prepare(
-                "SELECT namespace_id, name, value
-                 FROM namespace_environment
-                 ORDER BY namespace_id, name",
-            )?;
-            let rows =
-                statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
-            for row in rows {
-                let (namespace, name, value) = row?;
-                environments
-                    .entry(namespace)
-                    .or_default()
-                    .push((name, value));
-            }
+        snapshot.commit()?;
+        Ok(Self { routes, namespaces })
+    }
+
+    fn read_namespaces(snapshot: &Connection) -> Result<HashMap<String, Namespace>> {
+        let mut namespaces = HashMap::new();
+        let mut statement = snapshot.prepare("SELECT id, name FROM namespaces")?;
+        let rows = statement.query_map([], |row| {
+            Ok(Namespace {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                environment: Vec::new(),
+            })
+        })?;
+        for row in rows {
+            let namespace = row?;
+            namespaces.insert(namespace.id.clone(), namespace);
         }
 
-        snapshot.commit()?;
-        Ok(Self {
-            routes,
-            environments,
-        })
+        let mut statement = snapshot.prepare(
+            "SELECT namespace_id, name, value
+             FROM namespace_environment
+             ORDER BY namespace_id, name",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?))
+        })?;
+        for row in rows {
+            let (id, name, value) = row?;
+            let namespace = namespaces
+                .get_mut(&id)
+                .with_context(|| format!("Environment references unknown namespace '{id}'"))?;
+            namespace.environment.push((name, value));
+        }
+        Ok(namespaces)
     }
 }

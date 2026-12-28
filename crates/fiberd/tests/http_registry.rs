@@ -5,11 +5,13 @@ use rusqlite::{Connection, ErrorCode};
 use tempdir::TempDir;
 
 const SCHEMA: &str = include_str!("../migrations/0001_http_registry.sql");
+const NAMESPACE_NAMES: &str = include_str!("../migrations/0002_namespace_names.sql");
 const DEPLOYMENTS: &str = include_str!("fixtures/deployed_http.sql");
 
 fn seed(path: &Path) -> Connection {
     let connection = Connection::open(path).unwrap();
     connection.execute_batch(SCHEMA).unwrap();
+    connection.execute_batch(NAMESPACE_NAMES).unwrap();
     connection.execute_batch(DEPLOYMENTS).unwrap();
     connection
 }
@@ -33,6 +35,8 @@ async fn resolves_exact_paths_to_namespace_scoped_deployments() {
 
     assert_eq!(alpha.workflow.workflow_id, beta.workflow.workflow_id);
     assert_eq!(alpha.workflow.namespace_id, "alpha");
+    assert_eq!(alpha.namespace.id, "alpha");
+    assert_eq!(alpha.namespace.name, "Alpha Team");
     assert_eq!(alpha.workflow.component_path, Path::new("/alpha/echo.wasm"));
     assert_eq!(alpha.workflow.working_directory, Path::new("/alpha/files"));
     assert_eq!(
@@ -41,6 +45,7 @@ async fn resolves_exact_paths_to_namespace_scoped_deployments() {
     );
     assert_eq!(environment_pairs(alpha.environment), [("LABEL", "first")]);
     assert_eq!(beta.workflow.namespace_id, "beta");
+    assert_eq!(beta.namespace.name, "Beta Team");
     assert_eq!(beta.workflow.working_directory, Path::new("/beta/files"));
     assert_eq!(
         beta.workflow.database_path,
@@ -52,6 +57,47 @@ async fn resolves_exact_paths_to_namespace_scoped_deployments() {
     );
     assert!(registry.resolve("/unknown").is_none());
     assert!(registry.resolve("/alpha/").is_none());
+    assert_eq!(registry.namespace("empty").unwrap().name, "No Routes Yet");
+}
+
+#[tokio::test]
+async fn adding_namespace_names_preserves_deployed_state() {
+    let dir = TempDir::new("fiberd_namespace_migration").unwrap();
+    let database_path = dir.path().join("master.sqlite");
+    let connection = Connection::open(&database_path).unwrap();
+    connection.execute_batch(SCHEMA).unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO namespaces (id) VALUES ('alpha');
+             INSERT INTO namespace_environment VALUES ('alpha', 'LABEL', 'first');
+             INSERT INTO http_workflows VALUES (
+                 'alpha', 'echo', 'v1', '/alpha',
+                 '/alpha/echo.wasm', '/alpha/files', '/alpha/workflow.sqlite'
+             );",
+        )
+        .unwrap();
+
+    connection.execute_batch(NAMESPACE_NAMES).unwrap();
+    let registry = HttpRegistry::load(&database_path).await.unwrap();
+    let route = registry.resolve("/alpha").unwrap();
+
+    assert_eq!(route.namespace.name, "alpha");
+    assert_eq!(route.workflow.workflow_id, "echo");
+    assert_eq!(environment_pairs(route.environment), [("LABEL", "first")]);
+    let violations: i64 = connection
+        .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(violations, 0);
+
+    let error = connection
+        .execute("UPDATE namespaces SET name = '   ' WHERE id = 'alpha'", [])
+        .unwrap_err();
+    assert_eq!(
+        error.sqlite_error_code(),
+        Some(ErrorCode::ConstraintViolation)
+    );
 }
 
 #[test]
@@ -78,15 +124,22 @@ async fn existing_snapshot_does_not_change_on_deployment() {
     let connection = seed(&database_path);
     let initial = HttpRegistry::load(&database_path).await.unwrap();
     connection
-        .execute(
-            "UPDATE http_workflows SET revision = 'v2' WHERE namespace_id = 'alpha'",
-            [],
+        .execute_batch(
+            "BEGIN;
+             UPDATE http_workflows SET revision = 'v2' WHERE namespace_id = 'alpha';
+             UPDATE namespaces SET name = 'Renamed Alpha' WHERE id = 'alpha';
+             COMMIT;",
         )
         .unwrap();
 
     let updated = HttpRegistry::load(&database_path).await.unwrap();
-    assert_eq!(initial.resolve("/alpha").unwrap().workflow.revision, "v1");
-    assert_eq!(updated.resolve("/alpha").unwrap().workflow.revision, "v2");
+    let before = initial.resolve("/alpha").unwrap();
+    let after = updated.resolve("/alpha").unwrap();
+    assert_eq!(before.workflow.revision, "v1");
+    assert_eq!(after.workflow.revision, "v2");
+    assert_eq!(before.namespace.id, after.namespace.id);
+    assert_eq!(before.namespace.name, "Alpha Team");
+    assert_eq!(after.namespace.name, "Renamed Alpha");
 }
 
 #[tokio::test]

@@ -1,4 +1,5 @@
-INSERT INTO namespaces (id) VALUES ('alpha'), ('beta');
+INSERT INTO namespaces (id, name) VALUES
+    ('alpha', 'Alpha Team'), ('beta', 'Beta Team'), ('empty', 'No Routes Yet');
 
 INSERT INTO namespace_environment (namespace_id, name, value) VALUES
     ('alpha', 'LABEL', 'first'),

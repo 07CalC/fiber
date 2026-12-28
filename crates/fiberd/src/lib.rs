@@ -2,4 +2,4 @@
 
 mod registry;
 
-pub use registry::{HttpRegistry, HttpWorkflow, ResolvedHttpWorkflow};
+pub use registry::{HttpRegistry, HttpWorkflow, Namespace, ResolvedHttpWorkflow};
