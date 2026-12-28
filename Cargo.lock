@@ -452,6 +452,10 @@ name = "fiber-guest"
 version = "0.1.0"
 
 [[package]]
+name = "fiber-log"
+version = "0.1.0"
+
+[[package]]
 name = "fiber-runtime"
 version = "0.1.0"
 dependencies = [

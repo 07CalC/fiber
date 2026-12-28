@@ -1,4 +1,8 @@
-use crate::{config::ExecutionConfig, state::ComponentRunState};
+use crate::{
+    config::ExecutionConfig,
+    result::{ExecutionMetrics, ExecutionResult},
+    state::ComponentRunState,
+};
 use wasmtime::*;
 use wasmtime_wasi::p2::bindings::sync::Command;
 
@@ -34,15 +38,31 @@ impl Runtime {
         component::Component::from_file(&self.engine, path)
     }
 
-    pub fn execute(&self, component: component::Component, config: ExecutionConfig) -> Result<()> {
+    pub fn execute(
+        &self,
+        component: component::Component,
+        config: ExecutionConfig,
+    ) -> Result<ExecutionResult> {
         let mut store = self.build_store(&config)?;
+        let ini_fuel = store.get_fuel().unwrap_or(0);
+        let mut start_time = std::time::Instant::now();
         let command = Command::instantiate(&mut store, &component, &self.linker)?;
+        let mut instantiation_time = start_time.elapsed();
+        start_time = std::time::Instant::now();
         command
             .wasi_cli_run()
             .call_run(&mut store)?
             .map_err(|_| wasmtime::Error::msg("guest exec failed"))?;
 
-        Ok(())
+        let final_fuel = store.get_fuel().unwrap_or(0);
+        let exec_time = start_time.elapsed();
+
+        let metrics = ExecutionMetrics {
+            instantiation_time,
+            execution_time: exec_time,
+            total_time: instantiation_time + exec_time,
+            fuel_consumed: Some(ini_fuel - final_fuel),
+        };
     }
 
     fn build_store(&self, config: &ExecutionConfig) -> Result<Store<ComponentRunState>> {

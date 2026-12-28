@@ -32,8 +32,6 @@ pub struct NetworkConfig {
 #[derive(Debug, Clone)]
 pub struct StdioConfig {
     pub stdin: StdinConfig,
-    pub stdout: StdoutConfig,
-    pub stderr: StdoutConfig,
 }
 
 #[derive(Debug, Clone)]
@@ -41,13 +39,6 @@ pub enum StdinConfig {
     Empty,
     Inherit,
     Bytes(Vec<u8>),
-}
-
-#[derive(Debug, Clone)]
-pub enum StdoutConfig {
-    Discard,
-    Inherit,
-    Capture { capacity: Option<usize> },
 }
 
 #[derive(Debug, Clone)]
@@ -79,8 +70,6 @@ impl Default for ExecutionConfig {
             },
             stdio: StdioConfig {
                 stdin: StdinConfig::Empty,
-                stdout: StdoutConfig::Inherit,
-                stderr: StdoutConfig::Inherit,
             },
             limits: ResourceLimits {
                 memory_bytes: None,
@@ -132,16 +121,6 @@ impl ExecutionConfig {
 
     pub fn stdin(mut self, stdin: StdinConfig) -> Self {
         self.stdio.stdin = stdin;
-        self
-    }
-
-    pub fn stdout(mut self, stdout: StdoutConfig) -> Self {
-        self.stdio.stdout = stdout;
-        self
-    }
-
-    pub fn stderr(mut self, stderr: StdoutConfig) -> Self {
-        self.stdio.stderr = stderr;
         self
     }
 
@@ -204,26 +183,6 @@ impl From<ExecutionConfig> for wasmtime_wasi::WasiCtx {
             StdinConfig::Bytes(bytes) => {
                 builder.stdin(MemoryInputPipe::new(bytes));
             }
-        };
-
-        match config.stdio.stdout {
-            StdoutConfig::Discard => {}
-            StdoutConfig::Inherit => {
-                builder.inherit_stdout();
-            }
-            //TODO: implement capturing stdout to a buffer with a capacity limit into a file for persistance
-            //i think we can remove the capacity limit
-            StdoutConfig::Capture { capacity: _ } => {}
-        };
-
-        match config.stdio.stderr {
-            StdoutConfig::Discard => {}
-            StdoutConfig::Inherit => {
-                builder.inherit_stderr();
-            }
-            //TODO: implement capturing stderr to a buffer with a capacity limit into a
-            //file for persistance
-            StdoutConfig::Capture { capacity: _ } => {}
         };
 
         return builder.build();
