@@ -7,7 +7,12 @@ members = [
 [workspace.dependencies]
 fiber-runtime = { path = "crates/fiber-runtime" }
 fiber-core = { path = "crates/fiber-core" }
+fiber-http = { path = "crates/fiber-http" }
 fiber-log = { path = "crates/fiber-log"}
 anyhow = "1.0"
+bytes = "1"
+http = "1"
+http-body-util = "0.1"
 tempdir = "0.3.7"
+tokio = "1"
 

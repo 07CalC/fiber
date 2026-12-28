@@ -5,7 +5,7 @@ use std::{
 };
 
 use crate::{
-    backend::{ComponentRunState, EpochTicker, MemoryLimitExceeded, build_store},
+    backend::{ComponentRunState, EpochTicker, MemoryLimitExceeded, build_engine, build_store},
     config::ExecutionConfig,
     error::{RuntimeError, RuntimeErrorStage},
     result::{ExecutionMetrics, ExecutionResult, ExecutionStatus},
@@ -26,11 +26,7 @@ pub struct Runtime {
 
 impl Runtime {
     pub fn new() -> Result<Self, RuntimeError> {
-        let mut config = wasmtime::Config::new();
-        config.wasm_component_model(true);
-        config.consume_fuel(true);
-        config.epoch_interruption(true);
-        let engine = Engine::new(&config)
+        let engine = build_engine()
             .map_err(|error| RuntimeError::from_backend(RuntimeErrorStage::Initialize, error))?;
         let mut linker = component::Linker::<ComponentRunState>::new(&engine);
         wasmtime_wasi::p2::add_to_linker_sync(&mut linker)

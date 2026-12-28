@@ -30,6 +30,15 @@ The public types are available directly under `fiber_runtime`. The private
 [`backend`](src/backend/mod.rs) handles the Wasmtime store, WASI setup, and
 the epoch worker, which stops when the runtime is dropped.
 
+## Run an HTTP component
+
+`HttpRuntime` links the standard WASI Preview 2 HTTP interfaces asynchronously.
+It validates a component's HTTP handler at compile time and opens a fresh
+store per request. Its prototype API accepts and returns buffered HTTP bodies;
+outgoing HTTP requests from the guest are denied. See the
+[`fiberd` prototype](../fiberd/README.md#run-the-http-prototype) for a working
+guest and listener.
+
 ## Per-execution configuration
 
 [`ExecutionConfig`](src/config.rs) controls what the guest receives and can

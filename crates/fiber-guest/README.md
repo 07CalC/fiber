@@ -14,6 +14,7 @@ under `target/wasm32-wasip2/release/`.
 | [`fs_write`](src/bin/fs_write.rs) | Writes supplied text to a path on a writable mount. |
 | [`exit_code`](src/bin/exit_code.rs) | Exercises explicit guest exit through Rust's WASI adapter. |
 | [`trap`](src/bin/trap.rs) | A placeholder used by the CLI demo; it currently returns normally. |
+| [`http_workflow`](src/http_workflow.rs) | A standard WASI HTTP component that reads the namespace's `LABEL` and `/message.txt` and includes the incoming method, target, and body in its response. Build it with `make guests` and run it through the [fiberd prototype](../fiberd/README.md#run-the-http-prototype). |
 
 The demo CLI runs only `trap`. To try the others, load their components
 through [`fiber-runtime`](../fiber-runtime/README.md) with the relevant

@@ -3,4 +3,10 @@ name = "fiber-guest"
 version = "0.1.0"
 edition = "2024"
 
-[dependencies]
+[lib]
+name = "http_workflow"
+path = "src/http_workflow.rs"
+crate-type = ["cdylib"]
+
+[target.'cfg(target_os = "wasi")'.dependencies]
+wasip2 = "2.0.2"

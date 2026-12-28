@@ -59,6 +59,10 @@ impl HttpRegistry {
         self.namespaces.get(id)
     }
 
+    pub(crate) fn workflows(&self) -> impl Iterator<Item = &HttpWorkflow> {
+        self.routes.values()
+    }
+
     /// Resolve the exact URI path. The caller passes the path without a query.
     pub fn resolve(&self, path: &str) -> Option<ResolvedHttpWorkflow<'_>> {
         let workflow = self.routes.get(path)?;

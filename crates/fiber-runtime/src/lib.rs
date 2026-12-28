@@ -3,6 +3,7 @@
 mod backend;
 pub mod config;
 mod error;
+mod http;
 mod result;
 pub mod runtime;
 
@@ -11,5 +12,6 @@ pub use config::{
     StdinConfig, StdioConfig,
 };
 pub use error::{RuntimeError, RuntimeErrorStage};
+pub use http::{HttpComponent, HttpRuntime};
 pub use result::{ExecutionMetrics, ExecutionResult, ExecutionStatus};
 pub use runtime::{CompiledComponent, Runtime};

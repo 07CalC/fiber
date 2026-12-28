@@ -6,7 +6,7 @@ cli:
 	cargo run -p $(CLI)
 
 guests: 
-	cargo build -p $(GUESTS) --target $(WASM_TARGET) --release --bins
+	cargo build -p $(GUESTS) --target $(WASM_TARGET) --release --bins --lib
 
 test: guests
 	cargo test

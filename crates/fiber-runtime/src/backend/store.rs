@@ -1,9 +1,10 @@
 use wasmtime::{Engine, ResourceLimiter, Result, Store, StoreLimits, StoreLimitsBuilder};
 use wasmtime_wasi::{ResourceTable, WasiCtx, WasiCtxView, WasiView};
+use wasmtime_wasi_http::WasiHttpCtx;
 
 use crate::config::ExecutionConfig;
 
-use super::wasi::build_wasi_context;
+use super::{http::DenyOutgoingHttp, wasi::build_wasi_context};
 
 pub(crate) fn build_store(
     engine: &Engine,
@@ -21,6 +22,8 @@ pub(crate) fn build_store(
         wasi_ctx: build_wasi_context(config)?,
         resource_table: ResourceTable::new(),
         limits: limits.build(),
+        http_ctx: WasiHttpCtx::new(),
+        http_hooks: DenyOutgoingHttp,
     };
     let mut store = Store::new(engine, state);
     if memory_limit.is_some() {
@@ -44,8 +47,10 @@ impl std::error::Error for MemoryLimitExceeded {}
 
 pub(crate) struct ComponentRunState {
     wasi_ctx: WasiCtx,
-    resource_table: ResourceTable,
     limits: StoreLimits,
+    pub(super) resource_table: ResourceTable,
+    pub(super) http_ctx: WasiHttpCtx,
+    pub(super) http_hooks: DenyOutgoingHttp,
 }
 
 impl ResourceLimiter for ComponentRunState {

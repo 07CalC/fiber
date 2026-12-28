@@ -5,9 +5,13 @@ edition = "2024"
 
 [dependencies]
 anyhow.workspace = true
+bytes.workspace = true
+fiber-http.workspace = true
+fiber-runtime.workspace = true
+http.workspace = true
 rusqlite = { version = "0.44.0", features = ["bundled"] }
-tokio = { version = "1", features = ["rt"] }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal"] }
 
 [dev-dependencies]
 tempdir.workspace = true
-tokio = { version = "1", features = ["macros"] }
+tokio = { workspace = true, features = ["io-util"] }
