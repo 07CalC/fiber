@@ -1,6 +1,7 @@
 use std::{io, path::Path, time::Duration};
 
 use bytes::Bytes;
+use fiber_sqlite::Database;
 use http::{Request, Response};
 use http_body_util::{BodyExt, Full, Limited};
 use tokio::sync::oneshot;
@@ -12,11 +13,26 @@ use wasmtime_wasi_http::{
 
 use crate::{
     ExecutionConfig, RuntimeError, RuntimeErrorStage,
-    backend::{ComponentRunState, EpochTicker, build_engine, build_store},
+    backend::{ComponentRunState, EpochTicker, build_engine, build_store, link_workflow_sqlite},
 };
 
 /// A validated WASI HTTP component, reusable on the runtime that compiled it.
 pub struct HttpComponent(ProxyPre<ComponentRunState>);
+
+/// Per-request WASI configuration and host-selected capabilities.
+pub struct HttpExecutionConfig {
+    pub wasi: ExecutionConfig,
+    pub database: Option<Database>,
+}
+
+impl From<ExecutionConfig> for HttpExecutionConfig {
+    fn from(wasi: ExecutionConfig) -> Self {
+        Self {
+            wasi,
+            database: None,
+        }
+    }
+}
 
 /// An asynchronous host for standard WASI Preview 2 HTTP workflows.
 pub struct HttpRuntime {
@@ -32,6 +48,7 @@ impl HttpRuntime {
         let mut linker = component::Linker::new(&engine);
         wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(initialize)?;
         wasmtime_wasi_http::p2::add_only_http_to_linker_async(&mut linker).map_err(initialize)?;
+        link_workflow_sqlite(&mut linker).map_err(initialize)?;
         let epoch_ticker = EpochTicker::start(engine.clone())
             .map_err(|error| RuntimeError::new(RuntimeErrorStage::Initialize, error))?;
         Ok(Self {
@@ -56,11 +73,12 @@ impl HttpRuntime {
     pub async fn execute(
         &self,
         component: &HttpComponent,
-        config: ExecutionConfig,
+        config: impl Into<HttpExecutionConfig>,
         request: Request<Bytes>,
         max_response_bytes: usize,
     ) -> Result<Response<Bytes>, RuntimeError> {
-        let timeout = config.limits.timeout.map(Duration::from_millis);
+        let config = config.into();
+        let timeout = config.wasi.limits.timeout.map(Duration::from_millis);
         let run = self.run(component, config, request, max_response_bytes);
         if let Some(timeout) = timeout {
             tokio::time::timeout(timeout, run)
@@ -74,7 +92,7 @@ impl HttpRuntime {
     async fn run(
         &self,
         component: &HttpComponent,
-        config: ExecutionConfig,
+        config: HttpExecutionConfig,
         request: Request<Bytes>,
         max_response_bytes: usize,
     ) -> Result<Response<Bytes>, RuntimeError> {
@@ -90,10 +108,11 @@ impl HttpRuntime {
 
         let configure = |error| RuntimeError::from_backend(RuntimeErrorStage::Configure, error);
         let engine = self.engine.clone();
-        let mut store = tokio::task::spawn_blocking(move || build_store(&engine, config))
+        let mut store = tokio::task::spawn_blocking(move || build_store(&engine, config.wasi))
             .await
             .map_err(|error| RuntimeError::new(RuntimeErrorStage::Configure, error))?
             .map_err(configure)?;
+        store.data_mut().database = config.database;
         // Yield so Tokio can run other handlers and cancel this one on timeout.
         store.set_epoch_deadline(1);
         store.epoch_deadline_async_yield_and_update(1);

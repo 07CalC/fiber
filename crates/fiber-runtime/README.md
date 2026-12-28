@@ -39,6 +39,10 @@ outgoing HTTP requests from the guest are denied. See the
 [`fiberd` prototype](../fiberd/README.md#run-the-http-prototype) for a working
 guest and listener.
 
+An embedding can attach a host-selected `fiber_sqlite::Database` through
+`HttpExecutionConfig`. Components may import `fiber:sqlite/database@0.1.0`;
+operations return `not-enabled` if the embedding supplies no database.
+
 ## Per-execution configuration
 
 [`ExecutionConfig`](src/config.rs) controls what the guest receives and can

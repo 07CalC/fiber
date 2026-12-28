@@ -8,8 +8,9 @@ anyhow.workspace = true
 bytes.workspace = true
 fiber-http.workspace = true
 fiber-runtime.workspace = true
+fiber-sqlite.workspace = true
 http.workspace = true
-rusqlite = { version = "0.44.0", features = ["bundled"] }
+rusqlite.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal"] }
 
 [dev-dependencies]

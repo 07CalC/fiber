@@ -1,9 +1,11 @@
 mod epoch;
 mod http;
+mod sqlite;
 mod store;
 mod wasi;
 
 pub(crate) use epoch::EpochTicker;
+pub(crate) use sqlite::link_workflow_sqlite;
 pub(crate) use store::{ComponentRunState, MemoryLimitExceeded, build_store};
 
 pub(crate) fn build_engine() -> wasmtime::Result<wasmtime::Engine> {

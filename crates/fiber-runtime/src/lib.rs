@@ -12,6 +12,6 @@ pub use config::{
     StdinConfig, StdioConfig,
 };
 pub use error::{RuntimeError, RuntimeErrorStage};
-pub use http::{HttpComponent, HttpRuntime};
+pub use http::{HttpComponent, HttpExecutionConfig, HttpRuntime};
 pub use result::{ExecutionMetrics, ExecutionResult, ExecutionStatus};
 pub use runtime::{CompiledComponent, Runtime};

@@ -10,8 +10,10 @@ use anyhow::{Context, Result};
 use bytes::Bytes;
 use fiber_http::{MAX_BODY_BYTES, RequestBody, RequestBodyError, buffer_request};
 use fiber_runtime::{
-    ExecutionConfig, FileSystemConfig, HttpComponent, HttpRuntime, Mount, MountPermission,
+    ExecutionConfig, FileSystemConfig, HttpComponent, HttpExecutionConfig, HttpRuntime, Mount,
+    MountPermission,
 };
+use fiber_sqlite::Database;
 use http::{Request, Response, StatusCode};
 use tokio::net::TcpListener;
 
@@ -94,6 +96,13 @@ impl HttpService {
                 }],
             },
             ..ExecutionConfig::default().memory_limit(Some(64 * 1024 * 1024))
+        };
+        let config = HttpExecutionConfig {
+            wasi: config,
+            database: route
+                .workflow
+                .sqlite_enabled
+                .then(|| Database::new(route.workflow.database_path.clone())),
         };
         match self
             .runtime

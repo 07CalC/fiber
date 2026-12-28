@@ -1,3 +1,4 @@
+use fiber_sqlite::Database;
 use wasmtime::{Engine, ResourceLimiter, Result, Store, StoreLimits, StoreLimitsBuilder};
 use wasmtime_wasi::{ResourceTable, WasiCtx, WasiCtxView, WasiView};
 use wasmtime_wasi_http::WasiHttpCtx;
@@ -24,6 +25,7 @@ pub(crate) fn build_store(
         limits: limits.build(),
         http_ctx: WasiHttpCtx::new(),
         http_hooks: DenyOutgoingHttp,
+        database: None,
     };
     let mut store = Store::new(engine, state);
     if memory_limit.is_some() {
@@ -51,6 +53,7 @@ pub(crate) struct ComponentRunState {
     pub(super) resource_table: ResourceTable,
     pub(super) http_ctx: WasiHttpCtx,
     pub(super) http_hooks: DenyOutgoingHttp,
+    pub(crate) database: Option<Database>,
 }
 
 impl ResourceLimiter for ComponentRunState {

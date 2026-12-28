@@ -6,7 +6,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags};
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 /// A deployed namespace identified by a stable ID and a display name.
 pub struct Namespace {
@@ -23,6 +23,7 @@ pub struct HttpWorkflow {
     pub component_path: PathBuf,
     pub working_directory: PathBuf,
     pub database_path: PathBuf,
+    pub sqlite_enabled: bool,
 }
 
 /// A route and its workflow's namespace and environment.
@@ -89,7 +90,7 @@ impl HttpRegistry {
         {
             let mut statement = snapshot.prepare(
                 "SELECT route_path, namespace_id, workflow_id, revision, component_path,
-                        working_directory, database_path
+                        working_directory, database_path, sqlite_enabled
                  FROM http_workflows",
             )?;
             let rows = statement.query_map([], |row| {
@@ -102,6 +103,7 @@ impl HttpRegistry {
                         component_path: row.get::<_, String>(4)?.into(),
                         working_directory: row.get::<_, String>(5)?.into(),
                         database_path: row.get::<_, String>(6)?.into(),
+                        sqlite_enabled: row.get(7)?,
                     },
                 ))
             })?;

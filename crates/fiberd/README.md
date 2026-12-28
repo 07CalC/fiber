@@ -10,16 +10,18 @@ environment variables and its workflow directory mounted at `/`.
 the initial schema for namespace IDs, plain environment variables, and active
 HTTP deployments. [`0002_namespace_names.sql`](migrations/0002_namespace_names.sql)
 adds required display names and uses each existing namespace's ID as its
-initial name. Display names can change; routes and resource scope still use
-the stable ID. Each deployment records its revision and provisioned
-component, working directory, and database paths. Store absolute paths in
+initial name. [`0003_workflow_sqlite.sql`](migrations/0003_workflow_sqlite.sql)
+adds a deployment-level permission for guest SQLite access. Display names can
+change; routes and resource scope still use the stable ID. Each deployment
+records its revision and provisioned component, working directory, and
+database paths. Store absolute paths in
 deployment records. The registry loader neither provisions nor opens those
 resources; the daemon loads the component and opens the guest mount when needed.
-Secret values must not be stored in `namespace_environment`; secret
-resolution and guest SQLite access are not part of the HTTP prototype.
+Secret values must not be stored in `namespace_environment`; secret resolution
+is not part of the HTTP prototype.
 
-For an existing version-1 database, apply only `0002_namespace_names.sql`
-before loading it with `fiberd`. The registry loader does not run migrations.
+Apply any missing migrations in order before loading an existing master
+database. The registry loader does not run migrations.
 
 ## Run the HTTP prototype
 
@@ -37,6 +39,7 @@ printf 'Beta workspace\n' > "$demo/beta/message.txt"
 cp "${CARGO_TARGET_DIR:-target}/wasm32-wasip2/release/http_workflow.wasm" "$demo/workflow.wasm"
 sqlite3 -bail "$db" < crates/fiberd/migrations/0001_http_registry.sql
 sqlite3 -bail "$db" < crates/fiberd/migrations/0002_namespace_names.sql
+sqlite3 -bail "$db" < crates/fiberd/migrations/0003_workflow_sqlite.sql
 sqlite3 -bail "$db" < crates/fiberd/tests/fixtures/deployed_http.sql
 sqlite3 -bail "$db" <<SQL
 UPDATE http_workflows
@@ -60,6 +63,25 @@ namespace labels and workspace contents. The guest also sees the original
 method, query, and body. The last request returns `404` without running a
 guest. The prototype buffers up to 1 MiB per request or response and limits
 requests to five seconds. Press Ctrl-C to stop the daemon.
+
+## Try the SQLite workflow
+
+Using the same `$demo` and `$db`, stop the daemon and deploy the counter guest
+on `/alpha`:
+
+```sh
+cp "${CARGO_TARGET_DIR:-target}/wasm32-wasip2/release/examples/sqlite_workflow.wasm" "$demo/counter.wasm"
+sqlite3 -bail "$demo/alpha.sqlite" 'CREATE TABLE counters (name TEXT PRIMARY KEY, hits INTEGER NOT NULL);'
+sqlite3 -bail "$db" "UPDATE http_workflows SET component_path = '$demo/counter.wasm', sqlite_enabled = 1 WHERE route_path = '/alpha';"
+cargo run --locked -p fiberd -- "$db" 127.0.0.1:3000
+```
+
+From another terminal, `curl -X POST http://127.0.0.1:3000/alpha` increments
+the counter and `curl http://127.0.0.1:3000/alpha` reads it. The guest uses the
+[typed SQLite interface](../../wit/fiber-sqlite/workflow.wit). `fiberd` opens
+only the database in the active deployment; the guest cannot supply a path
+or open another database through this interface. Schema setup is done by the
+host; enabling SQLite does not create a new file.
 
 ## Registry API and tests
 

@@ -9,10 +9,12 @@ fiber-runtime = { path = "crates/fiber-runtime" }
 fiber-core = { path = "crates/fiber-core" }
 fiber-http = { path = "crates/fiber-http" }
 fiber-log = { path = "crates/fiber-log"}
+fiber-sqlite = { path = "crates/fiber-sqlite" }
 anyhow = "1.0"
 bytes = "1"
 http = "1"
 http-body-util = "0.1"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 tempdir = "0.3.7"
 tokio = "1"
 

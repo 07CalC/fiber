@@ -1,0 +1,35 @@
+package fiber:sqlite@0.1.0;
+
+interface database {
+    variant value {
+        null,
+        integer(s64),
+        real(f64),
+        text(string),
+        blob(list<u8>),
+    }
+
+    record query-result {
+        columns: list<string>,
+        rows: list<list<value>>,
+    }
+
+    enum error {
+        not-enabled,
+        denied,
+        invalid-statement,
+        busy,
+        limit-exceeded,
+        unavailable,
+    }
+
+    /// Execute one parameterized statement that does not return rows.
+    execute: func(sql: string, parameters: list<value>) -> result<u64, error>;
+
+    /// Run one read-only statement with a bounded result.
+    query: func(sql: string, parameters: list<value>) -> result<query-result, error>;
+}
+
+world workflow-sqlite {
+    import database;
+}

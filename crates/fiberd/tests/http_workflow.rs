@@ -19,7 +19,7 @@ use tokio::{
 async fn routes_http_to_a_wasi_guest_with_namespace_environment_and_files() {
     let dir = TempDir::new("fiberd_http_workflow").unwrap();
     let master = dir.path().join("master.sqlite");
-    seed_deployments(&master);
+    seed_deployments(&master, "http_workflow.wasm");
 
     let app = HttpService::load(&master)
         .await
@@ -51,17 +51,75 @@ async fn routes_http_to_a_wasi_guest_with_namespace_environment_and_files() {
     server.await.unwrap().unwrap();
 }
 
-fn seed_deployments(master: &Path) {
+#[tokio::test]
+async fn http_workflows_keep_sqlite_writes_in_their_own_database() {
+    let dir = TempDir::new("fiberd_sqlite_workflow").unwrap();
+    let master = dir.path().join("master.sqlite");
+    let connection = seed_deployments(&master, "examples/sqlite_workflow.wasm");
+    for id in ["alpha", "beta"] {
+        Connection::open(dir.path().join(format!("{id}.sqlite")))
+            .unwrap()
+            .execute_batch("CREATE TABLE counters (name TEXT PRIMARY KEY, hits INTEGER NOT NULL);")
+            .unwrap();
+    }
+    connection
+        .execute_batch(
+            "UPDATE http_workflows SET sqlite_enabled = 1;
+             INSERT INTO http_workflows (
+                 namespace_id, workflow_id, revision, route_path,
+                 component_path, working_directory, database_path
+             )
+             SELECT 'empty', workflow_id, revision, '/disabled',
+                    component_path, working_directory, database_path
+             FROM http_workflows WHERE route_path = '/alpha';",
+        )
+        .unwrap();
+
+    let app = HttpService::load(&master).await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (stop, stopped) = oneshot::channel();
+    let server = tokio::spawn(app.serve(listener, async {
+        let _ = stopped.await;
+    }));
+
+    assert_eq!(
+        request(address, "POST", "/alpha", "").await,
+        (200, "1\n".into())
+    );
+    assert_eq!(
+        request(address, "POST", "/alpha", "").await,
+        (200, "2\n".into())
+    );
+    assert_eq!(
+        request(address, "GET", "/alpha", "").await,
+        (200, "2\n".into())
+    );
+    assert_eq!(
+        request(address, "GET", "/beta", "").await,
+        (200, "0\n".into())
+    );
+    assert_eq!(
+        request(address, "POST", "/disabled", "").await,
+        (403, "SQLite not enabled\n".into())
+    );
+
+    stop.send(()).unwrap();
+    server.await.unwrap().unwrap();
+}
+
+fn seed_deployments(master: &Path, component: &str) -> Connection {
     let root = master.parent().unwrap();
     let connection = Connection::open(master).unwrap();
     for sql in [
         include_str!("../migrations/0001_http_registry.sql"),
         include_str!("../migrations/0002_namespace_names.sql"),
+        include_str!("../migrations/0003_workflow_sqlite.sql"),
         include_str!("fixtures/deployed_http.sql"),
     ] {
         connection.execute_batch(sql).unwrap();
     }
-    let guest = guest_path();
+    let guest = guest_path(component);
     assert!(
         guest.is_file(),
         "build the WASI guest with `make guests`: {}",
@@ -85,14 +143,16 @@ fn seed_deployments(master: &Path) {
             )
             .unwrap();
     }
+    connection
 }
 
-fn guest_path() -> PathBuf {
+fn guest_path(component: &str) -> PathBuf {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let target = env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into());
     workspace
         .join(target)
-        .join("wasm32-wasip2/release/http_workflow.wasm")
+        .join("wasm32-wasip2/release")
+        .join(component)
 }
 
 async fn request(address: SocketAddr, method: &str, path: &str, body: &str) -> (u16, String) {

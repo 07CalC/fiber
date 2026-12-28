@@ -1,14 +1,14 @@
 #![cfg(target_os = "wasi")]
 
-use std::{env, fs, io::Write};
+use std::{env, fs};
 
 use wasip2::{
     exports::http::incoming_handler::Guest,
-    http::types::{
-        ErrorCode, Fields, IncomingRequest, OutgoingBody, OutgoingResponse, ResponseOutparam,
-    },
+    http::types::{IncomingRequest, ResponseOutparam},
     io::streams::StreamError,
 };
+
+mod http_response;
 
 struct Workflow;
 
@@ -21,32 +21,8 @@ impl Guest for Workflow {
             Err(()) => (500, b"Could not read workflow input\n".to_vec()),
         };
 
-        let Ok((response, body)) = make_response(status) else {
-            ResponseOutparam::set(out, Err(ErrorCode::InternalError(None)));
-            return;
-        };
-        ResponseOutparam::set(out, Ok(response));
-
-        let Ok(mut stream) = body.write() else {
-            return;
-        };
-        if stream.write_all(&message).is_err() {
-            return;
-        }
-        drop(stream);
-        let _ = OutgoingBody::finish(body, None);
+        http_response::respond(out, status, &message);
     }
-}
-
-fn make_response(status: u16) -> Result<(OutgoingResponse, OutgoingBody), ()> {
-    let headers = Fields::new();
-    headers
-        .set("content-type", &[b"text/plain; charset=utf-8".to_vec()])
-        .map_err(|_| ())?;
-    let response = OutgoingResponse::new(headers);
-    response.set_status_code(status)?;
-    let body = response.body()?;
-    Ok((response, body))
 }
 
 fn workflow_response(request: &IncomingRequest) -> Result<Vec<u8>, ()> {
