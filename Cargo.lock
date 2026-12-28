@@ -534,6 +534,15 @@ name = "fiber-log"
 version = "0.1.0"
 
 [[package]]
+name = "fiber-queue"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "tempdir",
+ "tokio",
+]
+
+[[package]]
 name = "fiber-runtime"
 version = "0.1.0"
 dependencies = [

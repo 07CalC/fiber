@@ -11,6 +11,7 @@ fiber-cron = { path = "crates/fiber-cron" }
 fiber-http = { path = "crates/fiber-http" }
 fiber-kv = { path = "crates/fiber-kv" }
 fiber-log = { path = "crates/fiber-log"}
+fiber-queue = { path = "crates/fiber-queue" }
 fiber-sqlite = { path = "crates/fiber-sqlite" }
 anyhow = "1.0"
 bytes = "1"
