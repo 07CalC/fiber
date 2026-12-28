@@ -10,3 +10,7 @@ delivery for 30 seconds. A failure before guest entry is eligible for retry
 after one second, up to three attempts; exhausted deliveries are retained.
 An expired lease cannot acknowledge a newer attempt. Once the daemon marks
 a delivery started, a later workflow failure does not redeliver the event.
+
+See the [WIT interface](../../wit/fiber-events/workflow.wit) and the
+[`fiberd` event demo](../fiberd/README.md#try-a-durable-event-workflow) for the
+publisher and subscriber entry points.

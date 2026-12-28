@@ -1,0 +1,37 @@
+package fiber:events@0.1.0;
+
+interface events {
+    enum error {
+        not-enabled,
+        invalid-name,
+        payload-too-large,
+        busy,
+        unavailable,
+    }
+
+    resource event {
+        id: func() -> string;
+        name: func() -> string;
+        payload: func() -> list<u8>;
+        published-at-unix-ms: func() -> s64;
+    }
+
+    /// Persist an event and its deliveries in the current namespace.
+    publish: func(name: string, payload: list<u8>) -> result<string, error>;
+}
+
+interface handler {
+    use events.{event};
+
+    /// The daemon acknowledges delivery when this handler starts.
+    run: func(delivery: event) -> result;
+}
+
+world event-publisher {
+    import events;
+}
+
+world workflow-event {
+    import events;
+    export handler;
+}

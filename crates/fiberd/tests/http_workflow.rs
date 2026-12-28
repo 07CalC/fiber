@@ -283,6 +283,102 @@ async fn queued_http_jobs_survive_restart_and_are_acknowledged_by_the_namespace_
     server.stop().await;
 }
 
+#[tokio::test]
+async fn durable_events_fan_out_only_in_the_publisher_namespace_and_retry_only_before_start() {
+    let dir = TempDir::new("fiberd_events").unwrap();
+    let master = dir.path().join("master.sqlite");
+    let connection = seed_deployments(&master, "examples/event_publisher.wasm");
+    connection
+        .execute(
+            "UPDATE workflows SET events_enabled = 1 WHERE namespace_id = 'alpha'",
+            [],
+        )
+        .unwrap();
+    for (namespace, workflow) in [
+        ("alpha", "written"),
+        ("alpha", "fails-after-start"),
+        ("alpha", "fails-before-start"),
+        ("beta", "different-namespace"),
+    ] {
+        let workspace = dir.path().join(workflow);
+        if workflow != "fails-before-start" {
+            fs::create_dir(&workspace).unwrap();
+        }
+        if workflow == "fails-after-start" {
+            fs::write(
+                workspace.join("reports"),
+                "prevents the guest from creating a directory",
+            )
+            .unwrap();
+        }
+        connection
+            .execute(
+                "INSERT INTO workflows (
+                     namespace_id, workflow_id, revision, event_name,
+                     component_path, working_directory, database_path
+                 ) VALUES (?1, ?2, 'v1', 'report', ?3, ?4, ?5)",
+                params![
+                    namespace,
+                    workflow,
+                    guest_path("examples/event_workflow.wasm").to_str().unwrap(),
+                    workspace.to_str().unwrap(),
+                    dir.path()
+                        .join(format!("{workflow}.sqlite"))
+                        .to_str()
+                        .unwrap(),
+                ],
+            )
+            .unwrap();
+    }
+
+    let server = TestServer::start(&master).await;
+    assert_eq!(
+        request(server.address, "POST", "/beta", "no access").await,
+        (403, "Events not enabled\n".into())
+    );
+    let (status, id) = request(server.address, "POST", "/alpha", "Daily report").await;
+    assert_eq!(status, 202);
+    let id = id.trim();
+    let resources = Connection::open(dir.path().join("resources.sqlite")).unwrap();
+    let deliveries = timeout(Duration::from_secs(10), async {
+        loop {
+            let mut statement = resources
+                .prepare(
+                    "SELECT workflow_id, status, attempt FROM event_deliveries
+                     WHERE event_id = ?1 ORDER BY workflow_id",
+                )
+                .unwrap();
+            let deliveries: Vec<(String, String, u32)> = statement
+                .query_map([id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            if deliveries.len() == 3
+                && deliveries
+                    .iter()
+                    .all(|(_, status, _)| matches!(status.as_str(), "started" | "failed"))
+            {
+                break deliveries;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        deliveries,
+        [
+            ("fails-after-start".into(), "started".into(), 1),
+            ("fails-before-start".into(), "failed".into(), 3),
+            ("written".into(), "started".into(), 1),
+        ],
+    );
+    let output = dir.path().join("written/reports").join(format!("{id}.txt"));
+    assert_eq!(fs::read_to_string(output).unwrap(), "Daily report");
+    assert!(!dir.path().join("different-namespace/reports").exists());
+    server.stop().await;
+}
+
 struct TestServer {
     address: SocketAddr,
     stop: oneshot::Sender<()>,
@@ -321,6 +417,7 @@ fn seed_deployments(master: &Path, component: &str) -> Connection {
         include_str!("../migrations/0004_workflow_kv.sql"),
         include_str!("../migrations/0005_cron_workflows.sql"),
         include_str!("../migrations/0006_queue_workflows.sql"),
+        include_str!("../migrations/0007_event_workflows.sql"),
         include_str!("fixtures/deployed_http.sql"),
     ] {
         connection.execute_batch(sql).unwrap();

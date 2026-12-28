@@ -20,6 +20,8 @@ under `target/wasm32-wasip2/release/`.
 | [`cron_workflow`](examples/cron_workflow.rs) | A scheduled guest that records its workflow identity, scheduled timestamp, and namespace label in `/ticks.txt`. See the [fiberd cron demo](../fiberd/README.md#try-a-cron-workflow). |
 | [`queue_producer`](examples/queue_producer.rs) | An HTTP guest that enqueues a request body and returns the job ID. |
 | [`queue_workflow`](examples/queue_workflow.rs) | A queue guest that writes a file named by job ID, then explicitly acknowledges the delivery. Run both queue guests with the [fiberd queue demo](../fiberd/README.md#try-a-queue-workflow). |
+| [`event_publisher`](examples/event_publisher.rs) | An HTTP guest that publishes its POST body as a named event and returns the event ID. |
+| [`event_workflow`](examples/event_workflow.rs) | An event subscriber that writes the payload to a file named by event ID. See the [fiberd event demo](../fiberd/README.md#try-a-durable-event-workflow). |
 
 The demo CLI runs only `trap`. To try the others, load their components
 through [`fiber-runtime`](../fiber-runtime/README.md) with the relevant

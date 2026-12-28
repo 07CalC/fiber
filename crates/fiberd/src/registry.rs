@@ -6,7 +6,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags};
 
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 
 /// A deployed namespace identified by a stable ID and a display name.
 pub struct Namespace {
@@ -33,6 +33,7 @@ pub struct Workflow {
     pub sqlite_enabled: bool,
     pub kv_enabled: bool,
     pub queue_enabled: bool,
+    pub events_enabled: bool,
 }
 
 pub(crate) struct CronWorkflow {
@@ -43,6 +44,11 @@ pub(crate) struct CronWorkflow {
 pub(crate) struct QueueWorkflow {
     pub workflow: Workflow,
     pub key: String,
+}
+
+pub(crate) struct EventWorkflow {
+    pub workflow: Workflow,
+    pub name: String,
 }
 
 /// A route and its workflow's namespace and environment.
@@ -57,6 +63,7 @@ pub struct Registry {
     routes: HashMap<String, Workflow>,
     cron: Vec<CronWorkflow>,
     queue: Vec<QueueWorkflow>,
+    events: Vec<EventWorkflow>,
     namespaces: HashMap<String, Namespace>,
 }
 
@@ -93,6 +100,17 @@ impl Registry {
         &self.queue
     }
 
+    pub(crate) fn event_workflows(&self) -> &[EventWorkflow] {
+        &self.events
+    }
+
+    pub(crate) fn workflows(&self) -> impl Iterator<Item = &Workflow> {
+        self.http_workflows()
+            .chain(self.cron.iter().map(|entry| &entry.workflow))
+            .chain(self.queue.iter().map(|entry| &entry.workflow))
+            .chain(self.events.iter().map(|entry| &entry.workflow))
+    }
+
     /// Resolve the exact URI path. The caller passes the path without a query.
     pub fn resolve(&self, path: &str) -> Option<ResolvedHttpWorkflow<'_>> {
         let workflow = self.routes.get(path)?;
@@ -118,11 +136,12 @@ impl Registry {
         let mut routes = HashMap::new();
         let mut cron = Vec::new();
         let mut queue = Vec::new();
+        let mut events = Vec::new();
         {
             let mut statement = snapshot.prepare(
                 "SELECT route_path, namespace_id, workflow_id, revision, component_path,
                         working_directory, database_path, sqlite_enabled, kv_enabled,
-                        cron_expression, queue_key, queue_enabled
+                        cron_expression, queue_key, queue_enabled, event_name, events_enabled
                  FROM workflows",
             )?;
             let rows = statement.query_map([], |row| {
@@ -130,6 +149,7 @@ impl Registry {
                     row.get::<_, Option<String>>(0)?,
                     row.get::<_, Option<String>>(9)?,
                     row.get::<_, Option<String>>(10)?,
+                    row.get::<_, Option<String>>(12)?,
                     Workflow {
                         namespace_id: row.get(1)?,
                         workflow_id: row.get(2)?,
@@ -140,26 +160,28 @@ impl Registry {
                         sqlite_enabled: row.get(7)?,
                         kv_enabled: row.get(8)?,
                         queue_enabled: row.get(11)?,
+                        events_enabled: row.get(13)?,
                     },
                 ))
             })?;
             for row in rows {
-                let (path, expression, key, workflow) = row?;
+                let (path, expression, key, event, workflow) = row?;
                 ensure!(
                     namespaces.contains_key(&workflow.namespace_id),
                     "Workflow '{}/{}' references an unknown namespace",
                     workflow.namespace_id,
                     workflow.workflow_id,
                 );
-                match (path, expression, key) {
-                    (Some(path), None, None) => {
+                match (path, expression, key, event) {
+                    (Some(path), None, None, None) => {
                         routes.insert(path, workflow);
                     }
-                    (None, Some(expression), None) => cron.push(CronWorkflow {
+                    (None, Some(expression), None, None) => cron.push(CronWorkflow {
                         workflow,
                         expression,
                     }),
-                    (None, None, Some(key)) => queue.push(QueueWorkflow { workflow, key }),
+                    (None, None, Some(key), None) => queue.push(QueueWorkflow { workflow, key }),
+                    (None, None, None, Some(name)) => events.push(EventWorkflow { workflow, name }),
                     _ => anyhow::bail!(
                         "Workflow '{}/{}' must declare exactly one trigger",
                         workflow.namespace_id,
@@ -174,6 +196,7 @@ impl Registry {
             routes,
             cron,
             queue,
+            events,
             namespaces,
         })
     }

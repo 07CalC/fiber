@@ -557,6 +557,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytes",
+ "fiber-events",
  "fiber-kv",
  "fiber-queue",
  "fiber-sqlite",
@@ -585,6 +586,7 @@ dependencies = [
  "anyhow",
  "bytes",
  "fiber-cron",
+ "fiber-events",
  "fiber-http",
  "fiber-kv",
  "fiber-queue",

@@ -1,10 +1,11 @@
 # fiberd
 
 `fiberd` serves deployed WASI Preview 2 HTTP components, runs scheduled
-cron workflows, and delivers durable queue jobs. It loads a read-only snapshot
-of the master SQLite database through Tokio and checks and compiles components
-at startup. Each invocation runs in a fresh store with its namespace's
-environment variables and its workflow directory mounted at `/`.
+cron workflows, and delivers durable queue jobs and events. It loads a
+read-only snapshot of the master SQLite database through Tokio and checks
+and compiles components at startup. Each invocation runs in a fresh store
+with its namespace's environment variables and its workflow directory
+mounted at `/`.
 
 [`migrations/0001_http_registry.sql`](migrations/0001_http_registry.sql) defines
 the initial schema for namespace IDs, plain environment variables, and active
@@ -16,7 +17,9 @@ permissions for guest SQLite and KV access.
 [`0005_cron_workflows.sql`](migrations/0005_cron_workflows.sql) preserves those
 deployments in a shared `workflows` table that requires exactly one HTTP or
 cron trigger per workflow. [`0006_queue_workflows.sql`](migrations/0006_queue_workflows.sql)
-adds the queue trigger and enqueue permission. Display names can
+adds the queue trigger and enqueue permission.
+[`0007_event_workflows.sql`](migrations/0007_event_workflows.sql) adds event
+subscriptions and publish permission. Display names can
 change; routes and resource scope still use the stable ID. Each deployment
 records its revision and provisioned component, working directory, and
 database paths. Store absolute paths in
@@ -48,6 +51,7 @@ sqlite3 -bail "$db" < crates/fiberd/migrations/0003_workflow_sqlite.sql
 sqlite3 -bail "$db" < crates/fiberd/migrations/0004_workflow_kv.sql
 sqlite3 -bail "$db" < crates/fiberd/migrations/0005_cron_workflows.sql
 sqlite3 -bail "$db" < crates/fiberd/migrations/0006_queue_workflows.sql
+sqlite3 -bail "$db" < crates/fiberd/migrations/0007_event_workflows.sql
 sqlite3 -bail "$db" < crates/fiberd/tests/fixtures/deployed_http.sql
 sqlite3 -bail "$db" <<SQL
 UPDATE workflows
@@ -177,6 +181,42 @@ the receiving guest may renew the lease or acknowledge the job through the
 without acknowledging leaves the job available after expiry. Use the stable
 job ID to make effects safe to repeat. Each namespace can have only one
 subscriber per delivery key, and pending jobs do not need an active subscriber.
+
+## Try a durable event workflow
+
+Stop the daemon and deploy a publisher plus two subscribers in `alpha`:
+
+```sh
+mkdir -p "$demo/listener-a" "$demo/listener-b"
+cp "${CARGO_TARGET_DIR:-target}/wasm32-wasip2/release/examples/event_publisher.wasm" "$demo/publisher.wasm"
+cp "${CARGO_TARGET_DIR:-target}/wasm32-wasip2/release/examples/event_workflow.wasm" "$demo/event-workflow.wasm"
+sqlite3 -bail "$db" <<SQL
+UPDATE workflows SET component_path = '$demo/publisher.wasm',
+    queue_enabled = 0, events_enabled = 1
+WHERE route_path = '/alpha';
+INSERT INTO workflows (
+    namespace_id, workflow_id, revision, event_name,
+    component_path, working_directory, database_path
+) VALUES
+    ('alpha', 'listener-a', 'v1', 'report',
+     '$demo/event-workflow.wasm', '$demo/listener-a', '$demo/listener-a.sqlite'),
+    ('alpha', 'listener-b', 'v1', 'report',
+     '$demo/event-workflow.wasm', '$demo/listener-b', '$demo/listener-b.sqlite');
+SQL
+cargo run --locked -p fiberd -- "$db" 127.0.0.1:3000
+```
+
+From another terminal, `curl -fsS --data 'daily report' http://127.0.0.1:3000/alpha`
+returns the event ID. Each subscriber writes the same payload to its own
+`reports/<event-id>.txt`. Publishing persists the event and its subscriber
+deliveries together in `resources.sqlite`. Later subscriptions do not receive
+previously published events.
+
+The daemon acknowledges each delivery at the guest handler's entry boundary.
+If the guest cannot start, `fiberd` retries up to three total attempts and
+retains exhausted deliveries. A failure after handler entry does not trigger
+another delivery. If the daemon stops after entry but before the acknowledgement
+commits, the subscriber may see the same event ID again.
 
 ## Registry API and tests
 

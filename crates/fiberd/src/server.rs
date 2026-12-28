@@ -8,6 +8,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
+use fiber_events::{Publisher, Store as EventStore};
 use fiber_http::{MAX_BODY_BYTES, RequestBody, RequestBodyError, buffer_request};
 use fiber_kv::Store;
 use fiber_queue::Store as QueueStore;
@@ -22,11 +23,13 @@ use tokio::{net::TcpListener, sync::Semaphore, task::JoinSet};
 use crate::{
     Namespace, Registry, Workflow,
     cron::{CronJob, compile_jobs},
+    events::{EventSubscriber, compile_subscribers, publishers},
     queue::{QueueConsumer, compile_consumers},
 };
 
 const MAX_CRON_RUNS: usize = 16;
 const MAX_QUEUE_RUNS: usize = 16;
+const MAX_EVENT_RUNS: usize = 16;
 
 /// The deployed workflows and their precompiled trigger handlers.
 pub struct Service {
@@ -37,6 +40,9 @@ pub struct Service {
     cron_capacity: Semaphore,
     queue_consumers: Vec<Arc<QueueConsumer>>,
     queue_capacity: Semaphore,
+    event_subscribers: Vec<Arc<EventSubscriber>>,
+    event_capacity: Semaphore,
+    event_publishers: HashMap<String, Publisher>,
     kv: Option<Store>,
     queue: Option<QueueStore>,
 }
@@ -60,27 +66,12 @@ impl Service {
                 }
             }
             let cron_jobs = compile_jobs(&registry, &runtime)?;
-            let deployments = registry
-                .http_workflows()
-                .chain(
-                    registry
-                        .cron_workflows()
-                        .iter()
-                        .map(|entry| &entry.workflow),
-                )
-                .chain(
-                    registry
-                        .queue_workflows()
-                        .iter()
-                        .map(|entry| &entry.workflow),
-                );
-            let (kv_enabled, queue_enabled) = deployments.fold(
-                (false, !registry.queue_workflows().is_empty()),
-                |(kv, queue), workflow| {
-                    (kv || workflow.kv_enabled, queue || workflow.queue_enabled)
-                },
-            );
-            let resources_path = if kv_enabled || queue_enabled {
+            let kv_enabled = registry.workflows().any(|workflow| workflow.kv_enabled);
+            let queue_enabled = !registry.queue_workflows().is_empty()
+                || registry.workflows().any(|workflow| workflow.queue_enabled);
+            let events_enabled = !registry.event_workflows().is_empty()
+                || registry.workflows().any(|workflow| workflow.events_enabled);
+            let resources_path = if kv_enabled || queue_enabled || events_enabled {
                 let master_path = database_path.canonicalize()?;
                 let resources_path = master_path.with_file_name("resources.sqlite");
                 ensure!(
@@ -98,13 +89,26 @@ impl Service {
                 .transpose()
                 .context("Could not initialize workflow KV")?;
             let queue = resources_path
+                .as_ref()
                 .filter(|_| queue_enabled)
-                .map(QueueStore::open)
+                .map(|path| QueueStore::open(path.clone()))
                 .transpose()
                 .context("Could not initialize workflow queues")?;
             let queue_consumers = match &queue {
                 Some(store) => compile_consumers(&registry, &runtime, store)?,
                 None => Vec::new(),
+            };
+            let event_store = resources_path
+                .filter(|_| events_enabled)
+                .map(EventStore::open)
+                .transpose()
+                .context("Could not initialize workflow events")?;
+            let (event_subscribers, event_publishers) = match event_store {
+                Some(store) => (
+                    compile_subscribers(&registry, &runtime, &store)?,
+                    publishers(&registry, &store),
+                ),
+                None => (Vec::new(), HashMap::new()),
             };
             Ok(Self {
                 registry,
@@ -114,6 +118,9 @@ impl Service {
                 cron_capacity: Semaphore::new(MAX_CRON_RUNS),
                 queue_consumers,
                 queue_capacity: Semaphore::new(MAX_QUEUE_RUNS),
+                event_subscribers,
+                event_capacity: Semaphore::new(MAX_EVENT_RUNS),
+                event_publishers,
                 kv,
                 queue,
             })
@@ -148,6 +155,19 @@ impl Service {
                     let config = state.execution_config(&consumer.workflow, namespace);
                     consumer
                         .run(&state.runtime, config, &state.queue_capacity)
+                        .await;
+                }
+            });
+        }
+        for subscriber in &state.event_subscribers {
+            let subscriber = Arc::clone(subscriber);
+            let state = Arc::clone(&state);
+            background.spawn(async move {
+                if let Some(namespace) = state.registry.namespace(&subscriber.workflow.namespace_id)
+                {
+                    let config = state.execution_config(&subscriber.workflow, namespace);
+                    subscriber
+                        .run(&state.runtime, config, &state.event_capacity)
                         .await;
                 }
             });
@@ -231,6 +251,11 @@ impl Service {
                 .as_ref()
                 .filter(|_| workflow.queue_enabled)
                 .map(|store| store.namespace(&namespace.id)),
+            events: self
+                .event_publishers
+                .get(&namespace.id)
+                .filter(|_| workflow.events_enabled)
+                .cloned(),
         }
     }
 }

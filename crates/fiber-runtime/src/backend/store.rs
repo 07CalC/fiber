@@ -1,3 +1,4 @@
+use fiber_events::Publisher;
 use fiber_kv::Keyspace;
 use fiber_queue::NamespaceQueue;
 use fiber_sqlite::Database;
@@ -30,6 +31,7 @@ pub(crate) fn build_store(
         database: None,
         kv: None,
         queue: None,
+        events: None,
     };
     let mut store = Store::new(engine, state);
     if memory_limit.is_some() {
@@ -60,6 +62,7 @@ pub(crate) struct ComponentRunState {
     pub(crate) database: Option<Database>,
     pub(crate) kv: Option<Keyspace>,
     pub(crate) queue: Option<NamespaceQueue>,
+    pub(crate) events: Option<Publisher>,
 }
 
 impl ResourceLimiter for ComponentRunState {

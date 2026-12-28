@@ -65,6 +65,15 @@ handle or returning from the handler does not acknowledge the job. The daemon
 can also attach a namespace queue through `WorkflowExecutionConfig` for guests
 allowed to enqueue.
 
+## Run an event component
+
+`WorkflowRuntime::compile_event` validates the
+[`fiber:events` handler](../../wit/fiber-events/workflow.wit). `execute_event`
+passes the guest immutable event data and signals the daemon when Wasmtime
+enters the handler, after instantiation succeeds. The daemon owns durable
+acknowledgement and pre-start retries. An embedding can attach a
+namespace-scoped event publisher through `WorkflowExecutionConfig`.
+
 ## Per-execution configuration
 
 [`ExecutionConfig`](src/config.rs) controls what the guest receives and can

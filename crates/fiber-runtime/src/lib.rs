@@ -4,6 +4,7 @@ mod backend;
 pub mod config;
 mod cron;
 mod error;
+mod events;
 mod http;
 mod queue;
 mod result;
@@ -16,6 +17,7 @@ pub use config::{
 };
 pub use cron::{CronComponent, CronContext};
 pub use error::{RuntimeError, RuntimeErrorStage};
+pub use events::EventComponent;
 pub use http::HttpComponent;
 pub use queue::QueueComponent;
 pub use result::{ExecutionMetrics, ExecutionResult, ExecutionStatus};
