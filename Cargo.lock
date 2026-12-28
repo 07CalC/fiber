@@ -501,6 +501,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fiber-events"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "tempdir",
+ "tokio",
+]
+
+[[package]]
 name = "fiber-guest"
 version = "0.1.0"
 dependencies = [
