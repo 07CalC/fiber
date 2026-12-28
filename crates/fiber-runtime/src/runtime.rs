@@ -1,10 +1,12 @@
+use std::time::{Duration, Instant};
+
 use crate::{
     config::ExecutionConfig,
     result::{ExecutionMetrics, ExecutionResult, ExecutionStatus},
     state::ComponentRunState,
 };
 use wasmtime::{Trap, *};
-use wasmtime_wasi::p2::bindings::sync::Command;
+use wasmtime_wasi::{I32Exit, p2::bindings::sync::Command};
 
 pub struct Runtime {
     pub engine: Engine,
@@ -43,40 +45,47 @@ impl Runtime {
         component: component::Component,
         config: ExecutionConfig,
     ) -> Result<ExecutionResult> {
+        let execution_started = Instant::now();
         let mut store = self.build_store(&config)?;
-        let start_time = std::time::Instant::now();
-        let command = self.instantiate_component(&mut store, &component)?;
-        let instantiation_time = start_time.elapsed();
-        let start_time = std::time::Instant::now();
-        let status = match command.wasi_cli_run().call_run(&mut store) {
-            Ok(internal) => match internal {
-                Ok(_) => ExecutionStatus::Success,
-                Err(_) => ExecutionStatus::Failed,
-            },
-            Err(e) => match e.downcast_ref::<Trap>().unwrap() {
-                Trap::MemoryOutOfBounds => ExecutionStatus::MemoryExceeded,
-                Trap::Interrupt => ExecutionStatus::Timedout,
-                Trap::OutOfFuel => ExecutionStatus::FuelExceeded,
-                _ => ExecutionStatus::Trapped(e.to_string()),
-            },
+        let instantiation_started = Instant::now();
+        let command = Command::instantiate(&mut store, &component, &self.linker);
+        let instantiation_time = instantiation_started.elapsed();
+        let (status, execution_time) = match command {
+            Ok(command) => {
+                let run_started = Instant::now();
+                let result = command.wasi_cli_run().call_run(&mut store);
+                let execution_time = run_started.elapsed();
+                let status = match result {
+                    Ok(Ok(())) => ExecutionStatus::Success,
+                    Ok(Err(())) => ExecutionStatus::Failed,
+                    Err(error) => Self::status_from_error(error)?,
+                };
+                (status, execution_time)
+            }
+            Err(error) => (Self::status_from_error(error)?, Duration::ZERO),
         };
 
-        let execution_time = start_time.elapsed();
         let metrics = ExecutionMetrics {
             instantiation_time,
             execution_time,
-            total_time: instantiation_time + execution_time,
+            total_time: execution_started.elapsed(),
         };
         Ok(ExecutionResult { status, metrics })
     }
 
-    fn instantiate_component(
-        &self,
-        store: &mut Store<ComponentRunState>,
-        component: &component::Component,
-    ) -> Result<Command> {
-        let command = Command::instantiate(store, component, &self.linker)?;
-        Ok(command)
+    fn status_from_error(error: Error) -> Result<ExecutionStatus> {
+        if let Some(exit) = error.downcast_ref::<I32Exit>() {
+            return Ok(ExecutionStatus::Exited(exit.0));
+        }
+
+        let status = match error.downcast_ref::<Trap>() {
+            Some(Trap::MemoryOutOfBounds) => ExecutionStatus::MemoryExceeded,
+            Some(Trap::Interrupt) => ExecutionStatus::Timedout,
+            Some(Trap::OutOfFuel) => ExecutionStatus::FuelExceeded,
+            Some(_) => ExecutionStatus::Trapped(error.root_cause().to_string()),
+            None => return Err(error),
+        };
+        Ok(status)
     }
 
     fn build_store(&self, config: &ExecutionConfig) -> Result<Store<ComponentRunState>> {

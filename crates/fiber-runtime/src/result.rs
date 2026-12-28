@@ -10,6 +10,8 @@ pub struct ExecutionResult {
 pub enum ExecutionStatus {
     Success,
     Failed,
+    /// The guest explicitly exited with this WASI exit code.
+    Exited(i32),
     Timedout,
 
     FuelExceeded,
@@ -21,6 +23,8 @@ pub enum ExecutionStatus {
 #[derive(Debug, Clone)]
 pub struct ExecutionMetrics {
     pub instantiation_time: Duration,
+    /// Time spent running the WASI entry point, or zero if it was never called.
     pub execution_time: Duration,
+    /// Time spent in `Runtime::execute`, including store setup.
     pub total_time: Duration,
 }
