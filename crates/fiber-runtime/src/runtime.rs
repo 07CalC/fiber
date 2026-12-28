@@ -1,9 +1,9 @@
 use crate::{
     config::ExecutionConfig,
-    result::{ExecutionMetrics, ExecutionResult},
+    result::{ExecutionMetrics, ExecutionResult, ExecutionStatus},
     state::ComponentRunState,
 };
-use wasmtime::*;
+use wasmtime::{Trap, *};
 use wasmtime_wasi::p2::bindings::sync::Command;
 
 pub struct Runtime {
@@ -44,25 +44,39 @@ impl Runtime {
         config: ExecutionConfig,
     ) -> Result<ExecutionResult> {
         let mut store = self.build_store(&config)?;
-        let ini_fuel = store.get_fuel().unwrap_or(0);
-        let mut start_time = std::time::Instant::now();
-        let command = Command::instantiate(&mut store, &component, &self.linker)?;
-        let mut instantiation_time = start_time.elapsed();
-        start_time = std::time::Instant::now();
-        command
-            .wasi_cli_run()
-            .call_run(&mut store)?
-            .map_err(|_| wasmtime::Error::msg("guest exec failed"))?;
+        let start_time = std::time::Instant::now();
+        let command = self.instantiate_component(&mut store, &component)?;
+        let instantiation_time = start_time.elapsed();
+        let start_time = std::time::Instant::now();
+        let status = match command.wasi_cli_run().call_run(&mut store) {
+            Ok(internal) => match internal {
+                Ok(_) => ExecutionStatus::Success,
+                Err(_) => ExecutionStatus::Failed,
+            },
+            Err(e) => match e.downcast_ref::<Trap>().unwrap() {
+                Trap::MemoryOutOfBounds => ExecutionStatus::MemoryExceeded,
+                Trap::Interrupt => ExecutionStatus::Timedout,
+                Trap::OutOfFuel => ExecutionStatus::FuelExceeded,
+                _ => ExecutionStatus::Trapped(e.to_string()),
+            },
+        };
 
-        let final_fuel = store.get_fuel().unwrap_or(0);
-        let exec_time = start_time.elapsed();
-
+        let execution_time = start_time.elapsed();
         let metrics = ExecutionMetrics {
             instantiation_time,
-            execution_time: exec_time,
-            total_time: instantiation_time + exec_time,
-            fuel_consumed: Some(ini_fuel - final_fuel),
+            execution_time,
+            total_time: instantiation_time + execution_time,
         };
+        Ok(ExecutionResult { status, metrics })
+    }
+
+    fn instantiate_component(
+        &self,
+        store: &mut Store<ComponentRunState>,
+        component: &component::Component,
+    ) -> Result<Command> {
+        let command = Command::instantiate(store, component, &self.linker)?;
+        Ok(command)
     }
 
     fn build_store(&self, config: &ExecutionConfig) -> Result<Store<ComponentRunState>> {

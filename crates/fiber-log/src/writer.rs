@@ -15,20 +15,23 @@ impl LogWriter {
             writer: Box::new(file),
         })
     }
-    fn decode_record(log_record: LogRecord) -> Vec<u8> {
+    fn encode_record(log_record: LogRecord) -> Vec<u8> {
         let mut record_bytes = Vec::new();
         record_bytes.push(log_record.source as u8);
         record_bytes.extend_from_slice(&log_record.timestamp_ns.to_le_bytes());
-        record_bytes.extend_from_slice(&log_record.elapsed_ns.to_le_bytes());
         record_bytes.extend_from_slice(&(log_record.payload.len() as u32).to_le_bytes());
         record_bytes.extend_from_slice(&log_record.payload);
         record_bytes
     }
 
-    pub fn write(&mut self, log_record: LogRecord) -> std::io::Result<()> {
-        let record_bytes = Self::decode_record(log_record);
+    pub fn append(&mut self, log_record: LogRecord) -> std::io::Result<()> {
+        let record_bytes = Self::encode_record(log_record);
         self.writer.write_all(&record_bytes)?;
         Ok(())
+    }
+
+    pub fn flush(&mut self) -> std::io::Result<()> {
+        self.writer.flush()
     }
 }
 

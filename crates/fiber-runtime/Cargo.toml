@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+fiber-log.workspace = true
 wasmtime = "52.0.1"
 wasmtime-wasi = "52.0.1"
 anyhow.workspace = true

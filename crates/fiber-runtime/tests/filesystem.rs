@@ -17,7 +17,6 @@ fn test_fs_read_only() {
     });
 
     config.args = vec!["/mnt/test.txt".into()];
-    config = config.stdout(fiber_runtime::config::StdoutConfig::Inherit);
     config = config.fuel_limit(Some(100_000));
 
     let runtime = common::runtime();

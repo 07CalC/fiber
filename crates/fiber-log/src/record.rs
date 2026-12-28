@@ -13,6 +13,5 @@ pub enum LogSource {
 pub struct LogRecord {
     pub source: LogSource,
     pub timestamp_ns: u64,
-    pub elapsed_ns: u64,
     pub payload: Vec<u8>,
 }
