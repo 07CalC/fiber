@@ -16,6 +16,7 @@ pub struct ExecutionConfig {
 
 #[derive(Debug, Clone)]
 pub struct ResourceLimits {
+    /// Maximum size in bytes of each guest linear memory, not total host memory.
     pub memory_bytes: Option<usize>,
     pub fuel: Option<u64>,
     // in milliseconds
@@ -124,6 +125,7 @@ impl ExecutionConfig {
         self
     }
 
+    /// Limit each guest linear memory's initial size and growth, in bytes.
     pub fn memory_limit(mut self, bytes: Option<usize>) -> Self {
         self.limits.memory_bytes = bytes;
         self

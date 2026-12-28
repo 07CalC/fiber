@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use crate::{
     config::ExecutionConfig,
     result::{ExecutionMetrics, ExecutionResult, ExecutionStatus},
-    state::ComponentRunState,
+    state::{ComponentRunState, MemoryLimitExceeded},
 };
 use wasmtime::{Trap, *};
 use wasmtime_wasi::{I32Exit, p2::bindings::sync::Command};
@@ -77,9 +77,11 @@ impl Runtime {
         if let Some(exit) = error.downcast_ref::<I32Exit>() {
             return Ok(ExecutionStatus::Exited(exit.0));
         }
+        if error.is::<MemoryLimitExceeded>() {
+            return Ok(ExecutionStatus::MemoryExceeded);
+        }
 
         let status = match error.downcast_ref::<Trap>() {
-            Some(Trap::MemoryOutOfBounds) => ExecutionStatus::MemoryExceeded,
             Some(Trap::Interrupt) => ExecutionStatus::Timedout,
             Some(Trap::OutOfFuel) => ExecutionStatus::FuelExceeded,
             Some(_) => ExecutionStatus::Trapped(error.root_cause().to_string()),
@@ -95,6 +97,9 @@ impl Runtime {
             limits: StoreLimits::from(config.clone()),
         };
         let mut store = Store::new(&self.engine, state);
+        if config.limits.memory_bytes.is_some() {
+            store.limiter(|state| state);
+        }
         if let Some(fuel) = config.limits.fuel {
             store.set_fuel(fuel)?;
         } else {

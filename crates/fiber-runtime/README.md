@@ -25,7 +25,7 @@ access:
 | Standard output and error | Both inherit the host streams by default and can be discarded. `Capture` is declared but does not capture output yet. |
 | Fuel | Uses the configured Wasmtime fuel budget, or `u64::MAX` when unset. |
 | Timeout | Sets a Wasmtime epoch deadline. The runtime enables epoch interruption, so set a timeout explicitly: a store without an initial deadline can trap as soon as Wasm starts. |
-| Memory | `memory_limit` builds a `StoreLimits` value, but the runtime does not attach it to the store as a limiter, so it is not enforced. |
+| Memory | `memory_limit` caps the initial size and growth of each guest linear memory independently. A request rejected by the cap returns `MemoryExceeded`. An out-of-bounds access is reported as `Trapped`. The cap does not cover total host memory. |
 
 The timeout value is measured in epoch ticks. A background thread sleeps for
 one millisecond between increments, making the deadline approximate. Epoch

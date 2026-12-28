@@ -15,6 +15,7 @@ pub enum ExecutionStatus {
     Timedout,
 
     FuelExceeded,
+    /// A guest linear memory allocation or growth exceeded the configured limit.
     MemoryExceeded,
     Cancelled,
     Trapped(String),

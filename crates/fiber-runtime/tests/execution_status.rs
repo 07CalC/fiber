@@ -15,6 +15,8 @@ fn guest_component(runtime: &Runtime, body: &str) -> Component {
                     (canon lower (func $exit "exit-with-code")))
                 (core module $guest
                     (import "" "exit-with-code" (func $exit-with-code (param i32)))
+                    (memory 1)
+                    (memory 1 1)
                     (func $start nop)
                     (start $start)
                     (func (export "run") (result i32)
@@ -63,6 +65,53 @@ fn reports_timeout_and_fuel_exhaustion_during_instantiation() {
         .unwrap();
     assert!(matches!(out_of_fuel.status, ExecutionStatus::FuelExceeded));
     assert_eq!(out_of_fuel.metrics.execution_time, Duration::ZERO);
+}
+
+#[test]
+fn enforces_the_memory_cap_per_linear_memory() {
+    const WASM_PAGE: usize = 64 * 1024;
+    let runtime = Runtime::new().unwrap();
+    let config = ExecutionConfig::default().memory_limit(Some(WASM_PAGE));
+
+    let initial_allocation = runtime
+        .execute(
+            guest_component(&runtime, "i32.const 0"),
+            ExecutionConfig::default().memory_limit(Some(WASM_PAGE - 1)),
+        )
+        .unwrap();
+    assert!(matches!(
+        initial_allocation.status,
+        ExecutionStatus::MemoryExceeded
+    ));
+    assert_eq!(initial_allocation.metrics.execution_time, Duration::ZERO);
+
+    let allowed_growth = runtime
+        .execute(
+            guest_component(&runtime, "i32.const 1 memory.grow 0 i32.const 1 i32.ne"),
+            ExecutionConfig::default().memory_limit(Some(2 * WASM_PAGE)),
+        )
+        .unwrap();
+    assert!(matches!(allowed_growth.status, ExecutionStatus::Success));
+
+    let run = |body| {
+        runtime
+            .execute(guest_component(&runtime, body), config.clone())
+            .unwrap()
+            .status
+    };
+    assert!(matches!(run("i32.const 0"), ExecutionStatus::Success));
+    assert!(matches!(
+        run("i32.const 1 memory.grow 0 drop i32.const 0"),
+        ExecutionStatus::MemoryExceeded
+    ));
+    assert!(matches!(
+        run("i32.const 1 memory.grow 1 i32.const -1 i32.ne"),
+        ExecutionStatus::Success
+    ));
+    assert!(matches!(
+        run("i32.const 65536 i32.load drop i32.const 0"),
+        ExecutionStatus::Trapped(_)
+    ));
 }
 
 #[test]
