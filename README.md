@@ -9,6 +9,10 @@ The workspace currently provides a Wasmtime-based runtime, a demo CLI, and
 example guests. It also has an initial workflow data type; workflow execution
 is not implemented yet.
 
+[`fiberd`](docs/fiberd.md) is the planned service above the runtime. It will
+route requests to workflows within namespaces, schedule runs, and manage
+workflow storage and messaging.
+
 ## Get started
 
 From the repository root, use a current Rust toolchain with the `wasm32-wasip2`
