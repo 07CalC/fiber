@@ -55,3 +55,37 @@ fn read_write_mount_allows_writing() {
         contents,
     );
 }
+
+#[test]
+fn mount_rejects_a_regular_file() {
+    let dir = TempDir::new("test_fs_mount_file").unwrap();
+    let file = dir.path().join("test.txt");
+    fs::write(&file, "not a directory").unwrap();
+    let host_path = file.to_str().unwrap();
+
+    let error = ExecutionConfig::new()
+        .mount(host_path.into(), "/mnt".into(), MountPermission::ReadOnly)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains(host_path), "{error}");
+    assert!(error.contains("/mnt"), "{error}");
+    assert!(error.contains("not a directory"), "{error}");
+}
+
+#[test]
+fn execute_reports_a_directory_removed_after_mount_configuration() {
+    let dir = TempDir::new("test_fs_missing_mount").unwrap();
+    let mount_dir = dir.path().join("mount");
+    fs::create_dir(&mount_dir).unwrap();
+    let host_path = mount_dir.to_str().unwrap();
+    let config = ExecutionConfig::new()
+        .mount(host_path.into(), "/mnt".into(), MountPermission::ReadOnly)
+        .unwrap();
+    fs::remove_dir(&mount_dir).unwrap();
+
+    let runtime = common::runtime();
+    let component = runtime.compile(common::fixature("fs_read")).unwrap();
+    let error = runtime.execute(component, config).unwrap_err().to_string();
+    assert!(error.contains(host_path), "{error}");
+    assert!(error.contains("/mnt"), "{error}");
+}

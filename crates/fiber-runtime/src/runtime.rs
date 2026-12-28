@@ -92,7 +92,7 @@ impl Runtime {
 
     fn build_store(&self, config: &ExecutionConfig) -> Result<Store<ComponentRunState>> {
         let state = ComponentRunState {
-            wasi_ctx: wasmtime_wasi::WasiCtx::from(config.clone()),
+            wasi_ctx: wasmtime_wasi::WasiCtx::try_from(config.clone())?,
             resource_table: wasmtime_wasi::ResourceTable::new(),
             limits: StoreLimits::from(config.clone()),
         };

@@ -1,3 +1,4 @@
+use anyhow::Context;
 use wasmtime_wasi::p2::pipe::MemoryInputPipe;
 
 /// Each execution of a WASM component will gets its own ExecutionConfig, depending on the
@@ -103,9 +104,12 @@ impl ExecutionConfig {
         guest_path: String,
         permission: MountPermission,
     ) -> anyhow::Result<Self> {
-        let host_path_exists = std::path::Path::new(&host_path).exists();
-        if !host_path_exists {
-            return Err(anyhow::anyhow!("Host path '{}' does not exist", host_path));
+        let metadata = std::fs::metadata(&host_path)
+            .with_context(|| format!("Failed to inspect mount '{host_path}' as '{guest_path}'"))?;
+        if !metadata.is_dir() {
+            anyhow::bail!(
+                "Cannot mount '{host_path}' as '{guest_path}': host path is not a directory"
+            );
         }
         self.file_system.mounts.push(Mount {
             host_path,
@@ -146,8 +150,12 @@ impl ExecutionConfig {
     }
 }
 
-impl From<ExecutionConfig> for wasmtime_wasi::WasiCtx {
-    fn from(config: ExecutionConfig) -> Self {
+impl TryFrom<ExecutionConfig> for wasmtime_wasi::WasiCtx {
+    type Error = wasmtime::Error;
+
+    fn try_from(config: ExecutionConfig) -> wasmtime::Result<Self> {
+        use wasmtime::error::Context as _;
+
         let mut builder = wasmtime_wasi::WasiCtxBuilder::new();
 
         builder.args(&config.args);
@@ -160,15 +168,14 @@ impl From<ExecutionConfig> for wasmtime_wasi::WasiCtx {
                 MountPermission::ReadWrite => wasmtime_wasi::FsPerms::ReadWrite,
             };
 
-            match builder.preopened_dir(&mount.host_path, &mount.guest_path, perms) {
-                Ok(_) => {}
-                Err(e) => {
-                    panic!(
-                        "Failed to preopen directory '{}' as '{}': {}",
-                        mount.host_path, mount.guest_path, e
-                    );
-                }
-            }
+            builder
+                .preopened_dir(&mount.host_path, &mount.guest_path, perms)
+                .with_context(|| {
+                    format!(
+                        "Failed to preopen directory '{}' as '{}'",
+                        mount.host_path, mount.guest_path
+                    )
+                })?;
         }
 
         if config.network.allow_network {
@@ -187,7 +194,7 @@ impl From<ExecutionConfig> for wasmtime_wasi::WasiCtx {
             }
         };
 
-        return builder.build();
+        Ok(builder.build())
     }
 }
 
