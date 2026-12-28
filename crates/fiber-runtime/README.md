@@ -43,6 +43,11 @@ An embedding can attach a host-selected `fiber_sqlite::Database` through
 `HttpExecutionConfig`. Components may import `fiber:sqlite/database@0.1.0`;
 operations return `not-enabled` if the embedding supplies no database.
 
+An embedding can also attach a host-selected `fiber_kv::Keyspace`. Components
+may import `fiber:kv/keyspace@0.1.0` and use `get`, `set`, and `delete` without
+supplying a namespace or workflow ID. Calls likewise return `not-enabled`
+when no keyspace is attached.
+
 ## Per-execution configuration
 
 [`ExecutionConfig`](src/config.rs) controls what the guest receives and can

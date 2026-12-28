@@ -7,6 +7,7 @@ use tempdir::TempDir;
 const SCHEMA: &str = include_str!("../migrations/0001_http_registry.sql");
 const NAMESPACE_NAMES: &str = include_str!("../migrations/0002_namespace_names.sql");
 const WORKFLOW_SQLITE: &str = include_str!("../migrations/0003_workflow_sqlite.sql");
+const WORKFLOW_KV: &str = include_str!("../migrations/0004_workflow_kv.sql");
 const DEPLOYMENTS: &str = include_str!("fixtures/deployed_http.sql");
 
 fn seed(path: &Path) -> Connection {
@@ -14,6 +15,7 @@ fn seed(path: &Path) -> Connection {
     connection.execute_batch(SCHEMA).unwrap();
     connection.execute_batch(NAMESPACE_NAMES).unwrap();
     connection.execute_batch(WORKFLOW_SQLITE).unwrap();
+    connection.execute_batch(WORKFLOW_KV).unwrap();
     connection.execute_batch(DEPLOYMENTS).unwrap();
     connection
 }
@@ -81,12 +83,14 @@ async fn adding_namespace_names_preserves_deployed_state() {
 
     connection.execute_batch(NAMESPACE_NAMES).unwrap();
     connection.execute_batch(WORKFLOW_SQLITE).unwrap();
+    connection.execute_batch(WORKFLOW_KV).unwrap();
     let registry = HttpRegistry::load(&database_path).await.unwrap();
     let route = registry.resolve("/alpha").unwrap();
 
     assert_eq!(route.namespace.name, "alpha");
     assert_eq!(route.workflow.workflow_id, "echo");
     assert!(!route.workflow.sqlite_enabled);
+    assert!(!route.workflow.kv_enabled);
     assert_eq!(environment_pairs(route.environment), [("LABEL", "first")]);
     let violations: i64 = connection
         .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {

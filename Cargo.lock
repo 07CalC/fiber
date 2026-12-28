@@ -486,6 +486,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fiber-kv"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "tempdir",
+ "tokio",
+]
+
+[[package]]
 name = "fiber-log"
 version = "0.1.0"
 
@@ -495,6 +504,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytes",
+ "fiber-kv",
  "fiber-sqlite",
  "http",
  "http-body-util",
@@ -521,6 +531,7 @@ dependencies = [
  "anyhow",
  "bytes",
  "fiber-http",
+ "fiber-kv",
  "fiber-runtime",
  "fiber-sqlite",
  "http",

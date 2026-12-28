@@ -6,9 +6,10 @@ use std::{
     sync::Arc,
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
 use fiber_http::{MAX_BODY_BYTES, RequestBody, RequestBodyError, buffer_request};
+use fiber_kv::Store;
 use fiber_runtime::{
     ExecutionConfig, FileSystemConfig, HttpComponent, HttpExecutionConfig, HttpRuntime, Mount,
     MountPermission,
@@ -24,11 +25,13 @@ pub struct HttpService {
     registry: HttpRegistry,
     runtime: HttpRuntime,
     components: HashMap<PathBuf, HttpComponent>,
+    kv: Option<Store>,
 }
 
 impl HttpService {
     pub async fn load(database_path: impl AsRef<Path>) -> Result<Self> {
-        let registry = HttpRegistry::load(database_path).await?;
+        let database_path = database_path.as_ref().to_owned();
+        let registry = HttpRegistry::load(&database_path).await?;
         tokio::task::spawn_blocking(move || {
             let runtime = HttpRuntime::new()?;
             let mut components = HashMap::new();
@@ -43,10 +46,22 @@ impl HttpService {
                     entry.insert(component);
                 }
             }
+            let kv = if registry.workflows().any(|workflow| workflow.kv_enabled) {
+                let master_path = database_path.canonicalize()?;
+                let resources_path = master_path.with_file_name("resources.sqlite");
+                ensure!(
+                    resources_path != master_path,
+                    "The master and service database paths must differ"
+                );
+                Some(Store::open(resources_path).context("Could not initialize workflow KV")?)
+            } else {
+                None
+            };
             Ok(Self {
                 registry,
                 runtime,
                 components,
+                kv,
             })
         })
         .await
@@ -103,6 +118,11 @@ impl HttpService {
                 .workflow
                 .sqlite_enabled
                 .then(|| Database::new(route.workflow.database_path.clone())),
+            kv: self
+                .kv
+                .as_ref()
+                .filter(|_| route.workflow.kv_enabled)
+                .map(|store| store.keyspace(&route.namespace.id, &route.workflow.workflow_id)),
         };
         match self
             .runtime

@@ -15,3 +15,7 @@ wit-bindgen = { version = "0.63.0", default-features = false, features = ["macro
 [[example]]
 name = "sqlite_workflow"
 crate-type = ["cdylib"]
+
+[[example]]
+name = "kv_workflow"
+crate-type = ["cdylib"]

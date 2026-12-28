@@ -8,6 +8,7 @@ members = [
 fiber-runtime = { path = "crates/fiber-runtime" }
 fiber-core = { path = "crates/fiber-core" }
 fiber-http = { path = "crates/fiber-http" }
+fiber-kv = { path = "crates/fiber-kv" }
 fiber-log = { path = "crates/fiber-log"}
 fiber-sqlite = { path = "crates/fiber-sqlite" }
 anyhow = "1.0"

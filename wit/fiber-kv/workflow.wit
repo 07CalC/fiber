@@ -1,0 +1,24 @@
+package fiber:kv@0.1.0;
+
+interface keyspace {
+    enum error {
+        not-enabled,
+        invalid-key,
+        value-too-large,
+        busy,
+        unavailable,
+    }
+
+    /// Get a value from this workflow's keyspace. A missing key returns none.
+    get: func(key: string) -> result<option<list<u8>>, error>;
+
+    /// Create or replace a key in this workflow's keyspace.
+    set: func(key: string, value: list<u8>) -> result<_, error>;
+
+    /// Delete a key and report whether it existed.
+    delete: func(key: string) -> result<bool, error>;
+}
+
+world workflow-kv {
+    import keyspace;
+}

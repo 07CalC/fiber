@@ -1,6 +1,7 @@
 use std::{io, path::Path, time::Duration};
 
 use bytes::Bytes;
+use fiber_kv::Keyspace;
 use fiber_sqlite::Database;
 use http::{Request, Response};
 use http_body_util::{BodyExt, Full, Limited};
@@ -13,7 +14,10 @@ use wasmtime_wasi_http::{
 
 use crate::{
     ExecutionConfig, RuntimeError, RuntimeErrorStage,
-    backend::{ComponentRunState, EpochTicker, build_engine, build_store, link_workflow_sqlite},
+    backend::{
+        ComponentRunState, EpochTicker, build_engine, build_store, link_workflow_kv,
+        link_workflow_sqlite,
+    },
 };
 
 /// A validated WASI HTTP component, reusable on the runtime that compiled it.
@@ -23,6 +27,7 @@ pub struct HttpComponent(ProxyPre<ComponentRunState>);
 pub struct HttpExecutionConfig {
     pub wasi: ExecutionConfig,
     pub database: Option<Database>,
+    pub kv: Option<Keyspace>,
 }
 
 impl From<ExecutionConfig> for HttpExecutionConfig {
@@ -30,6 +35,7 @@ impl From<ExecutionConfig> for HttpExecutionConfig {
         Self {
             wasi,
             database: None,
+            kv: None,
         }
     }
 }
@@ -49,6 +55,7 @@ impl HttpRuntime {
         wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(initialize)?;
         wasmtime_wasi_http::p2::add_only_http_to_linker_async(&mut linker).map_err(initialize)?;
         link_workflow_sqlite(&mut linker).map_err(initialize)?;
+        link_workflow_kv(&mut linker).map_err(initialize)?;
         let epoch_ticker = EpochTicker::start(engine.clone())
             .map_err(|error| RuntimeError::new(RuntimeErrorStage::Initialize, error))?;
         Ok(Self {
@@ -113,6 +120,7 @@ impl HttpRuntime {
             .map_err(|error| RuntimeError::new(RuntimeErrorStage::Configure, error))?
             .map_err(configure)?;
         store.data_mut().database = config.database;
+        store.data_mut().kv = config.kv;
         // Yield so Tokio can run other handlers and cancel this one on timeout.
         store.set_epoch_deadline(1);
         store.epoch_deadline_async_yield_and_update(1);

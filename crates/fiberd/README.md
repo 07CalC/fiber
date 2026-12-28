@@ -11,7 +11,8 @@ the initial schema for namespace IDs, plain environment variables, and active
 HTTP deployments. [`0002_namespace_names.sql`](migrations/0002_namespace_names.sql)
 adds required display names and uses each existing namespace's ID as its
 initial name. [`0003_workflow_sqlite.sql`](migrations/0003_workflow_sqlite.sql)
-adds a deployment-level permission for guest SQLite access. Display names can
+and [`0004_workflow_kv.sql`](migrations/0004_workflow_kv.sql) add deployment-level
+permissions for guest SQLite and KV access. Display names can
 change; routes and resource scope still use the stable ID. Each deployment
 records its revision and provisioned component, working directory, and
 database paths. Store absolute paths in
@@ -40,6 +41,7 @@ cp "${CARGO_TARGET_DIR:-target}/wasm32-wasip2/release/http_workflow.wasm" "$demo
 sqlite3 -bail "$db" < crates/fiberd/migrations/0001_http_registry.sql
 sqlite3 -bail "$db" < crates/fiberd/migrations/0002_namespace_names.sql
 sqlite3 -bail "$db" < crates/fiberd/migrations/0003_workflow_sqlite.sql
+sqlite3 -bail "$db" < crates/fiberd/migrations/0004_workflow_kv.sql
 sqlite3 -bail "$db" < crates/fiberd/tests/fixtures/deployed_http.sql
 sqlite3 -bail "$db" <<SQL
 UPDATE http_workflows
@@ -82,6 +84,29 @@ the counter and `curl http://127.0.0.1:3000/alpha` reads it. The guest uses the
 only the database in the active deployment; the guest cannot supply a path
 or open another database through this interface. Schema setup is done by the
 host; enabling SQLite does not create a new file.
+
+## Try the KV workflow
+
+Stop the daemon and deploy the KV example on `/beta`:
+
+```sh
+cp "${CARGO_TARGET_DIR:-target}/wasm32-wasip2/release/examples/kv_workflow.wasm" "$demo/kv.wasm"
+sqlite3 -bail "$db" "UPDATE http_workflows SET component_path = '$demo/kv.wasm', kv_enabled = 1 WHERE route_path = '/beta';"
+cargo run --locked -p fiberd -- "$db" 127.0.0.1:3000
+```
+
+From another terminal:
+
+```sh
+curl -fsS -X PUT --data-binary 'persistent value' http://127.0.0.1:3000/beta
+curl -fsS http://127.0.0.1:3000/beta
+curl -fsS -X DELETE http://127.0.0.1:3000/beta
+```
+
+`fiberd` creates `resources.sqlite` beside the master database when it loads
+any KV-enabled workflow. Values survive a restart. The guest calls the
+[typed KV interface](../../wit/fiber-kv/workflow.wit) with keys and values
+only; the daemon selects the namespace and workflow scope.
 
 ## Registry API and tests
 

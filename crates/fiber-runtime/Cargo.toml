@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 bytes.workspace = true
+fiber-kv.workspace = true
 fiber-sqlite.workspace = true
 http.workspace = true
 http-body-util.workspace = true

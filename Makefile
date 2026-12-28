@@ -6,7 +6,7 @@ cli:
 	cargo run -p $(CLI)
 
 guests: 
-	cargo build -p $(GUESTS) --target $(WASM_TARGET) --release --bins --lib --example sqlite_workflow
+	cargo build -p $(GUESTS) --target $(WASM_TARGET) --release --bins --lib --examples
 
 test: guests
 	cargo test

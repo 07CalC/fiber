@@ -21,15 +21,8 @@ async fn routes_http_to_a_wasi_guest_with_namespace_environment_and_files() {
     let master = dir.path().join("master.sqlite");
     seed_deployments(&master, "http_workflow.wasm");
 
-    let app = HttpService::load(&master)
-        .await
-        .expect("build the WASI guest first with `make guests`");
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let (stop, stopped) = oneshot::channel();
-    let server = tokio::spawn(app.serve(listener, async {
-        let _ = stopped.await;
-    }));
+    let server = TestServer::start(&master).await;
+    let address = server.address;
 
     assert_eq!(
         request(address, "GET", "/alpha", "").await,
@@ -47,8 +40,7 @@ async fn routes_http_to_a_wasi_guest_with_namespace_environment_and_files() {
         (404, "No workflow for this path\n".into()),
     );
 
-    stop.send(()).unwrap();
-    server.await.unwrap().unwrap();
+    server.stop().await;
 }
 
 #[tokio::test]
@@ -75,13 +67,8 @@ async fn http_workflows_keep_sqlite_writes_in_their_own_database() {
         )
         .unwrap();
 
-    let app = HttpService::load(&master).await.unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let (stop, stopped) = oneshot::channel();
-    let server = tokio::spawn(app.serve(listener, async {
-        let _ = stopped.await;
-    }));
+    let server = TestServer::start(&master).await;
+    let address = server.address;
 
     assert_eq!(
         request(address, "POST", "/alpha", "").await,
@@ -104,8 +91,99 @@ async fn http_workflows_keep_sqlite_writes_in_their_own_database() {
         (403, "SQLite not enabled\n".into())
     );
 
-    stop.send(()).unwrap();
-    server.await.unwrap().unwrap();
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn http_workflows_get_persistent_private_kv_when_enabled() {
+    let dir = TempDir::new("fiberd_kv_workflow").unwrap();
+    let master = dir.path().join("master.sqlite");
+    let connection = seed_deployments(&master, "examples/kv_workflow.wasm");
+    connection
+        .execute_batch(
+            "UPDATE http_workflows SET kv_enabled = 1;
+             INSERT INTO http_workflows (
+                 namespace_id, workflow_id, revision, route_path,
+                 component_path, working_directory, database_path, kv_enabled
+             )
+             SELECT namespace_id, 'another', revision, '/another',
+                    component_path, working_directory, database_path, 1
+             FROM http_workflows WHERE route_path = '/alpha';
+             INSERT INTO http_workflows (
+                 namespace_id, workflow_id, revision, route_path,
+                 component_path, working_directory, database_path
+             )
+             SELECT 'empty', workflow_id, revision, '/disabled',
+                    component_path, working_directory, database_path
+             FROM http_workflows WHERE route_path = '/alpha';",
+        )
+        .unwrap();
+
+    let server = TestServer::start(&master).await;
+    assert_eq!(
+        request(server.address, "PUT", "/alpha", "first").await,
+        (200, "Stored\n".into()),
+    );
+    assert_eq!(
+        request(server.address, "PUT", "/beta", "second").await,
+        (200, "Stored\n".into()),
+    );
+    assert_eq!(
+        request(server.address, "GET", "/another", "").await,
+        (404, "Key not found\n".into()),
+    );
+    assert_eq!(
+        request(server.address, "GET", "/disabled", "").await,
+        (403, "KV not enabled\n".into()),
+    );
+    server.stop().await;
+
+    let server = TestServer::start(&master).await;
+    assert_eq!(
+        request(server.address, "GET", "/alpha", "").await,
+        (200, "first".into()),
+    );
+    assert_eq!(
+        request(server.address, "DELETE", "/alpha", "").await,
+        (200, "Deleted\n".into()),
+    );
+    assert_eq!(
+        request(server.address, "GET", "/alpha", "").await,
+        (404, "Key not found\n".into()),
+    );
+    assert_eq!(
+        request(server.address, "GET", "/beta", "").await,
+        (200, "second".into()),
+    );
+    server.stop().await;
+}
+
+struct TestServer {
+    address: SocketAddr,
+    stop: oneshot::Sender<()>,
+    task: tokio::task::JoinHandle<std::io::Result<()>>,
+}
+
+impl TestServer {
+    async fn start(master: &Path) -> Self {
+        let app = HttpService::load(master).await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (stop, stopped) = oneshot::channel();
+        let task = tokio::spawn(app.serve(listener, async {
+            let _ = stopped.await;
+        }));
+        Self {
+            address,
+            stop,
+            task,
+        }
+    }
+
+    async fn stop(self) {
+        self.stop.send(()).unwrap();
+        self.task.await.unwrap().unwrap();
+    }
 }
 
 fn seed_deployments(master: &Path, component: &str) -> Connection {
@@ -115,6 +193,7 @@ fn seed_deployments(master: &Path, component: &str) -> Connection {
         include_str!("../migrations/0001_http_registry.sql"),
         include_str!("../migrations/0002_namespace_names.sql"),
         include_str!("../migrations/0003_workflow_sqlite.sql"),
+        include_str!("../migrations/0004_workflow_kv.sql"),
         include_str!("fixtures/deployed_http.sql"),
     ] {
         connection.execute_batch(sql).unwrap();
