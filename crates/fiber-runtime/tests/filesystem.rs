@@ -1,26 +1,57 @@
 mod common;
-#[cfg(test)]
-#[test]
-fn test_fs_read_only() {
-    use std::io::stdout;
 
-    use fiber_runtime::config::{ExecutionConfig, Mount};
+use std::fs;
 
-    let dir = tempdir::TempDir::new("test_fs_read_only").unwrap();
-    std::fs::write(dir.path().join("test.txt"), b"Hello, world!").unwrap();
+use fiber_runtime::{
+    ExecutionStatus,
+    config::{ExecutionConfig, MountPermission},
+};
+use tempdir::TempDir;
 
-    let mut config = ExecutionConfig::default();
-    config.file_system.mounts.push(Mount {
-        host_path: dir.path().to_str().unwrap().into(),
-        guest_path: "/mnt".into(),
-        permission: fiber_runtime::config::MountPermission::ReadOnly,
-    });
+fn mounted(dir: &TempDir, permission: MountPermission) -> ExecutionConfig {
+    ExecutionConfig::new()
+        .mount(
+            dir.path().to_str().unwrap().into(),
+            "/mnt".into(),
+            permission,
+        )
+        .unwrap()
+}
 
-    config.args = vec!["/mnt/test.txt".into()];
-    config = config.fuel_limit(Some(100_000));
-
+fn run_guest(name: &str, config: ExecutionConfig) -> ExecutionStatus {
     let runtime = common::runtime();
+    let component = runtime.compile(common::fixature(name)).unwrap();
+    runtime.execute(component, config).unwrap().status
+}
 
-    let component = runtime.compile(common::fixature("fs_read")).unwrap();
-    let _ = runtime.execute(component, config).unwrap();
+#[test]
+fn read_only_mount_allows_reading_but_denies_writing() {
+    let dir = TempDir::new("test_fs_read_only").unwrap();
+    let file = dir.path().join("test.txt");
+    let contents = "Hello, world!";
+    fs::write(&file, contents).unwrap();
+    let config = mounted(&dir, MountPermission::ReadOnly);
+
+    let status = run_guest("fs_read", config.clone().arg("/mnt/test.txt").arg(contents));
+    assert!(matches!(status, ExecutionStatus::Success), "{status:?}");
+
+    let status = run_guest("fs_write", config.arg("/mnt/test.txt").arg("changed"));
+    assert!(matches!(status, ExecutionStatus::Failed), "{status:?}");
+    assert_eq!(fs::read_to_string(file).unwrap(), contents);
+}
+
+#[test]
+fn read_write_mount_allows_writing() {
+    let dir = TempDir::new("test_fs_read_write").unwrap();
+    let contents = "Written by the guest";
+    let config = mounted(&dir, MountPermission::ReadWrite)
+        .arg("/mnt/test.txt")
+        .arg(contents);
+
+    let status = run_guest("fs_write", config);
+    assert!(matches!(status, ExecutionStatus::Success), "{status:?}");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("test.txt")).unwrap(),
+        contents,
+    );
 }

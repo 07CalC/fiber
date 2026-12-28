@@ -1,9 +1,14 @@
 fn main() -> Result<(), String> {
-    let path = std::env::args()
-        .nth(0)
+    let mut args = std::env::args();
+    let path = args
+        .next()
         .expect("Please provide a file path as an argument.");
+    let expected = args.next();
 
     match std::fs::read_to_string(&path) {
+        Ok(contents) if expected.is_some_and(|expected| contents != expected) => {
+            Err(format!("Unexpected contents in '{path}'"))
+        }
         Ok(contents) => {
             println!("{}", contents);
             Ok(())
