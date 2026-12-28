@@ -1,10 +1,9 @@
-use anyhow::Context;
-use wasmtime_wasi::p2::pipe::MemoryInputPipe;
+use std::path::PathBuf;
 
-/// Each execution of a WASM component will gets its own ExecutionConfig, depending on the
-/// configuration of the component. This allows fine grained control over the execution environment
-/// of each component
-#[derive(Debug, Clone)]
+use anyhow::Context;
+
+/// The environment and limits for one WASI command execution.
+#[derive(Debug, Clone, Default)]
 pub struct ExecutionConfig {
     pub args: Vec<String>,
     pub envs: Vec<(String, String)>,
@@ -15,71 +14,49 @@ pub struct ExecutionConfig {
     pub limits: ResourceLimits,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ResourceLimits {
     /// Maximum size in bytes of each guest linear memory, not total host memory.
     pub memory_bytes: Option<usize>,
     pub fuel: Option<u64>,
-    // in milliseconds
+    /// Approximate deadline in milliseconds of active Wasm execution.
     pub timeout: Option<u64>,
 }
 
-///TODO: currently we only support allowing or disallowing network access, but in the future we
-///can add more fine grained control over network access
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct NetworkConfig {
     pub allow_network: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct StdioConfig {
     pub stdin: StdinConfig,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub enum StdinConfig {
+    #[default]
     Empty,
     Inherit,
     Bytes(Vec<u8>),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct FileSystemConfig {
     pub mounts: Vec<Mount>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Mount {
-    pub host_path: String,
+    pub host_path: PathBuf,
     pub guest_path: String,
     pub permission: MountPermission,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MountPermission {
     ReadOnly,
     ReadWrite,
-}
-
-impl Default for ExecutionConfig {
-    fn default() -> Self {
-        Self {
-            args: vec![],
-            envs: vec![],
-            file_system: FileSystemConfig { mounts: vec![] },
-            network: NetworkConfig {
-                allow_network: false,
-            },
-            stdio: StdioConfig {
-                stdin: StdinConfig::Empty,
-            },
-            limits: ResourceLimits {
-                memory_bytes: None,
-                fuel: None,
-                timeout: None,
-            },
-        }
-    }
 }
 
 impl ExecutionConfig {
@@ -87,28 +64,34 @@ impl ExecutionConfig {
         Self::default()
     }
 
-    pub fn arg(mut self, arg: impl AsRef<str>) -> Self {
-        self.args.push(arg.as_ref().to_string());
+    pub fn arg(mut self, arg: impl Into<String>) -> Self {
+        self.args.push(arg.into());
         self
     }
 
-    pub fn env(mut self, key: impl AsRef<str>, value: impl AsRef<str>) -> Self {
-        self.envs
-            .push((key.as_ref().to_string(), value.as_ref().to_string()));
+    pub fn env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.envs.push((key.into(), value.into()));
         self
     }
 
     pub fn mount(
         mut self,
-        host_path: String,
-        guest_path: String,
+        host_path: impl Into<PathBuf>,
+        guest_path: impl Into<String>,
         permission: MountPermission,
     ) -> anyhow::Result<Self> {
-        let metadata = std::fs::metadata(&host_path)
-            .with_context(|| format!("Failed to inspect mount '{host_path}' as '{guest_path}'"))?;
+        let host_path = host_path.into();
+        let guest_path = guest_path.into();
+        let metadata = std::fs::metadata(&host_path).with_context(|| {
+            format!(
+                "Failed to inspect mount '{}' as '{guest_path}'",
+                host_path.display()
+            )
+        })?;
         if !metadata.is_dir() {
             anyhow::bail!(
-                "Cannot mount '{host_path}' as '{guest_path}': host path is not a directory"
+                "Cannot mount '{}' as '{guest_path}': host path is not a directory",
+                host_path.display(),
             );
         }
         self.file_system.mounts.push(Mount {
@@ -140,72 +123,13 @@ impl ExecutionConfig {
         self
     }
 
-    pub fn timeout(mut self, timeout: u64) -> Self {
-        self.limits.timeout = Some(timeout);
+    /// Set the approximate Wasm deadline in milliseconds.
+    pub fn timeout(mut self, milliseconds: u64) -> Self {
+        self.limits.timeout = Some(milliseconds);
         self
     }
 
     pub fn build(self) -> Self {
         self
-    }
-}
-
-impl TryFrom<ExecutionConfig> for wasmtime_wasi::WasiCtx {
-    type Error = wasmtime::Error;
-
-    fn try_from(config: ExecutionConfig) -> wasmtime::Result<Self> {
-        use wasmtime::error::Context as _;
-
-        let mut builder = wasmtime_wasi::WasiCtxBuilder::new();
-
-        builder.args(&config.args);
-
-        builder.envs(&config.envs);
-
-        for mount in config.file_system.mounts {
-            let perms = match mount.permission {
-                MountPermission::ReadOnly => wasmtime_wasi::FsPerms::ReadOnly,
-                MountPermission::ReadWrite => wasmtime_wasi::FsPerms::ReadWrite,
-            };
-
-            builder
-                .preopened_dir(&mount.host_path, &mount.guest_path, perms)
-                .with_context(|| {
-                    format!(
-                        "Failed to preopen directory '{}' as '{}'",
-                        mount.host_path, mount.guest_path
-                    )
-                })?;
-        }
-
-        if config.network.allow_network {
-            builder.inherit_network();
-        }
-
-        match config.stdio.stdin {
-            StdinConfig::Empty => {
-                builder.stdin(Box::new(std::io::empty()));
-            }
-            StdinConfig::Inherit => {
-                builder.inherit_stdin();
-            }
-            StdinConfig::Bytes(bytes) => {
-                builder.stdin(MemoryInputPipe::new(bytes));
-            }
-        };
-
-        Ok(builder.build())
-    }
-}
-
-impl From<ExecutionConfig> for wasmtime::StoreLimits {
-    fn from(config: ExecutionConfig) -> Self {
-        let mut builder = wasmtime::StoreLimitsBuilder::new();
-
-        if let Some(memory_bytes) = config.limits.memory_bytes {
-            builder = builder.memory_size(memory_bytes);
-        }
-
-        builder.build()
     }
 }

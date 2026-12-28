@@ -460,7 +460,6 @@ name = "fiber-runtime"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "fiber-log",
  "tempdir",
  "wasmtime",
  "wasmtime-wasi",

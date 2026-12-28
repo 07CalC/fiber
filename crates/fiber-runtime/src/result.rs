@@ -21,6 +21,13 @@ pub enum ExecutionStatus {
     Trapped(String),
 }
 
+impl ExecutionStatus {
+    /// Whether the command returned success or explicitly exited with code zero.
+    pub fn is_success(&self) -> bool {
+        matches!(self, Self::Success | Self::Exited(0))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ExecutionMetrics {
     pub instantiation_time: Duration,

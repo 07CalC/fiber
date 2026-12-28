@@ -7,9 +7,28 @@ resource table, so the host can configure capabilities separately for each guest
 
 ## Run a component
 
-Create a runtime with `Runtime::new`, load a component with `Runtime::compile`,
-and pass it to `Runtime::execute` with an `ExecutionConfig`. The
-[`fiber-cli` demo](../fiber-cli/src/main.rs) shows the complete sequence.
+```rust
+use fiber_runtime::{ExecutionConfig, Runtime, RuntimeError};
+
+fn main() -> Result<(), RuntimeError> {
+    let runtime = Runtime::new()?;
+    let component = runtime.compile("guest.wasm")?;
+    let result = runtime.execute(&component, ExecutionConfig::default())?;
+    println!("{:?}", result.status);
+    Ok(())
+}
+```
+
+`compile` loads a file, and `compile_bytes` accepts WebAssembly bytes or
+component text in memory. Both return an opaque `CompiledComponent`. Borrow
+it in `execute` to reuse it with different configurations on the runtime that
+compiled it. Guest returns, exits, traps, and resource-limit outcomes are
+reported in `ExecutionResult`; host failures return a `RuntimeError` with a
+stage and an error source.
+
+The public types are available directly under `fiber_runtime`. The private
+[`backend`](src/backend/mod.rs) handles the Wasmtime store, WASI setup, and
+the epoch worker, which stops when the runtime is dropped.
 
 ## Per-execution configuration
 
@@ -22,12 +41,11 @@ access:
 | Filesystem | Preopen host directories at guest paths as read-only or read-write. No directories are mounted by default. |
 | Network | Host network access is disabled by default and can be enabled as a whole. |
 | Standard input | Empty by default; can inherit host stdin or read from supplied bytes. |
-| Standard output and error | Both inherit the host streams by default and can be discarded. `Capture` is declared but does not capture output yet. |
+| Standard output and error | Both are discarded by default. |
 | Fuel | Uses the configured Wasmtime fuel budget, or `u64::MAX` when unset. |
-| Timeout | Sets a Wasmtime epoch deadline. The runtime enables epoch interruption, so set a timeout explicitly: a store without an initial deadline can trap as soon as Wasm starts. |
+| Timeout | Sets an approximate deadline in milliseconds. No practical deadline is imposed when unset. |
 | Memory | `memory_limit` caps the initial size and growth of each guest linear memory independently. A request rejected by the cap returns `MemoryExceeded`. An out-of-bounds access is reported as `Trapped`. The cap does not cover total host memory. |
 
-The timeout value is measured in epoch ticks. A background thread sleeps for
-one millisecond between increments, making the deadline approximate. Epoch
-interruption applies while Wasm is executing and does not interrupt blocking
-synchronous WASI calls.
+The runtime ticks the Wasmtime engine approximately once per millisecond.
+Epoch interruption applies while Wasm is executing and does not interrupt
+blocking synchronous WASI calls.

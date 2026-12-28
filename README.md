@@ -20,7 +20,7 @@ cargo build --locked -p fiber-guest --target wasm32-wasip2 --release --bins
 cargo run --locked -p fiber-cli
 ```
 
-This builds the example guests and runs the CLI's sleep demo. See the
+This builds the example guests and runs the CLI demo. See the
 [CLI README](crates/fiber-cli/README.md) for what to expect.
 
 ## Crates
@@ -31,3 +31,4 @@ This builds the example guests and runs the CLI's sleep demo. See the
 | [`fiber-cli`](crates/fiber-cli/README.md) | Run the demo or see how a host calls the runtime. |
 | [`fiber-guest`](crates/fiber-guest/README.md) | Build example components that exercise WASI capabilities. |
 | [`fiber-core`](crates/fiber-core/README.md) | See the workflow data model and what it currently represents. |
+| [`fiber-log`](crates/fiber-log/README.md) | See the experimental binary log storage. |

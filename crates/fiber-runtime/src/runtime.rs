@@ -1,54 +1,87 @@
-use std::time::{Duration, Instant};
+use std::{
+    io,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use crate::{
+    backend::{ComponentRunState, EpochTicker, MemoryLimitExceeded, build_store},
     config::ExecutionConfig,
+    error::{RuntimeError, RuntimeErrorStage},
     result::{ExecutionMetrics, ExecutionResult, ExecutionStatus},
-    state::{ComponentRunState, MemoryLimitExceeded},
 };
-use wasmtime::{Trap, *};
+use wasmtime::{Engine, Trap, component};
 use wasmtime_wasi::{I32Exit, p2::bindings::sync::Command};
 
+/// A compiled WASI component that can be executed repeatedly by its runtime.
+#[derive(Clone, Debug)]
+pub struct CompiledComponent(component::Component);
+
+/// Compiles and executes WASI commands with an independent store for each run.
 pub struct Runtime {
-    pub engine: Engine,
-    pub linker: component::Linker<ComponentRunState>,
+    engine: Engine,
+    linker: component::Linker<ComponentRunState>,
+    _epoch_ticker: EpochTicker,
 }
 
 impl Runtime {
-    pub fn new() -> Result<Self> {
+    pub fn new() -> Result<Self, RuntimeError> {
         let mut config = wasmtime::Config::new();
         config.wasm_component_model(true);
         config.consume_fuel(true);
         config.epoch_interruption(true);
-        let engine = Engine::new(&config)?;
+        let engine = Engine::new(&config)
+            .map_err(|error| RuntimeError::from_backend(RuntimeErrorStage::Initialize, error))?;
         let mut linker = component::Linker::<ComponentRunState>::new(&engine);
-        wasmtime_wasi::p2::add_to_linker_sync(&mut linker)?;
-        let engine_clone = engine.clone();
-        Self::start_epoch_thread(engine_clone);
-        Ok(Self { engine, linker })
+        wasmtime_wasi::p2::add_to_linker_sync(&mut linker)
+            .map_err(|error| RuntimeError::from_backend(RuntimeErrorStage::Initialize, error))?;
+        let epoch_ticker = EpochTicker::start(engine.clone())
+            .map_err(|error| RuntimeError::new(RuntimeErrorStage::Initialize, error))?;
+        Ok(Self {
+            engine,
+            linker,
+            _epoch_ticker: epoch_ticker,
+        })
     }
 
-    fn start_epoch_thread(engine: Engine) {
-        std::thread::spawn(move || {
-            loop {
-                std::thread::sleep(std::time::Duration::from_millis(1));
-                engine.increment_epoch();
-            }
-        });
-    }
-
-    pub fn compile(&self, path: impl AsRef<std::path::Path>) -> Result<component::Component> {
+    /// Load and compile a WebAssembly component from a file.
+    pub fn compile(&self, path: impl AsRef<Path>) -> Result<CompiledComponent, RuntimeError> {
         component::Component::from_file(&self.engine, path)
+            .map(CompiledComponent)
+            .map_err(|error| RuntimeError::from_backend(RuntimeErrorStage::Compile, error))
     }
 
+    /// Compile a WebAssembly component from binary or text-format bytes.
+    pub fn compile_bytes(
+        &self,
+        bytes: impl AsRef<[u8]>,
+    ) -> Result<CompiledComponent, RuntimeError> {
+        component::Component::new(&self.engine, bytes)
+            .map(CompiledComponent)
+            .map_err(|error| RuntimeError::from_backend(RuntimeErrorStage::Compile, error))
+    }
+
+    /// Run a component compiled by this runtime with a fresh execution environment.
     pub fn execute(
         &self,
-        component: component::Component,
+        component: &CompiledComponent,
         config: ExecutionConfig,
-    ) -> Result<ExecutionResult> {
+    ) -> Result<ExecutionResult, RuntimeError> {
         let execution_started = Instant::now();
-        let mut store = self.build_store(&config)?;
+        if !Engine::same(&self.engine, component.0.engine()) {
+            return Err(RuntimeError::new(
+                RuntimeErrorStage::Instantiate,
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "component was compiled by a different runtime",
+                ),
+            ));
+        }
+
+        let mut store = build_store(&self.engine, config)
+            .map_err(|error| RuntimeError::from_backend(RuntimeErrorStage::Configure, error))?;
         let instantiation_started = Instant::now();
-        let command = Command::instantiate(&mut store, &component, &self.linker);
+        let command = Command::instantiate(&mut store, &component.0, &self.linker);
         let instantiation_time = instantiation_started.elapsed();
         let (status, execution_time) = match command {
             Ok(command) => {
@@ -58,11 +91,18 @@ impl Runtime {
                 let status = match result {
                     Ok(Ok(())) => ExecutionStatus::Success,
                     Ok(Err(())) => ExecutionStatus::Failed,
-                    Err(error) => Self::status_from_error(error)?,
+                    Err(error) => Self::status_from_error(error).map_err(|error| {
+                        RuntimeError::from_backend(RuntimeErrorStage::Execute, error)
+                    })?,
                 };
                 (status, execution_time)
             }
-            Err(error) => (Self::status_from_error(error)?, Duration::ZERO),
+            Err(error) => {
+                let status = Self::status_from_error(error).map_err(|error| {
+                    RuntimeError::from_backend(RuntimeErrorStage::Instantiate, error)
+                })?;
+                (status, Duration::ZERO)
+            }
         };
 
         let metrics = ExecutionMetrics {
@@ -73,7 +113,7 @@ impl Runtime {
         Ok(ExecutionResult { status, metrics })
     }
 
-    fn status_from_error(error: Error) -> Result<ExecutionStatus> {
+    fn status_from_error(error: wasmtime::Error) -> wasmtime::Result<ExecutionStatus> {
         if let Some(exit) = error.downcast_ref::<I32Exit>() {
             return Ok(ExecutionStatus::Exited(exit.0));
         }
@@ -88,30 +128,5 @@ impl Runtime {
             None => return Err(error),
         };
         Ok(status)
-    }
-
-    fn build_store(&self, config: &ExecutionConfig) -> Result<Store<ComponentRunState>> {
-        let state = ComponentRunState {
-            wasi_ctx: wasmtime_wasi::WasiCtx::try_from(config.clone())?,
-            resource_table: wasmtime_wasi::ResourceTable::new(),
-            limits: StoreLimits::from(config.clone()),
-        };
-        let mut store = Store::new(&self.engine, state);
-        if config.limits.memory_bytes.is_some() {
-            store.limiter(|state| state);
-        }
-        if let Some(fuel) = config.limits.fuel {
-            store.set_fuel(fuel)?;
-        } else {
-            store.set_fuel(u64::MAX)?;
-        }
-
-        if let Some(timeout) = config.limits.timeout {
-            store.set_epoch_deadline(timeout);
-        } else {
-            store.set_epoch_deadline(u64::MAX);
-        }
-
-        Ok(store)
     }
 }

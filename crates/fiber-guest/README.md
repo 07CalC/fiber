@@ -10,12 +10,11 @@ under `target/wasm32-wasip2/release/`.
 
 | Binary | What it demonstrates |
 | --- | --- |
-| [`hello`](src/bin/hello.rs) | Writes to both stdout and stderr. |
-| [`env`](src/bin/env.rs) | Prints the arguments and environment variables visible to the guest. |
-| [`fs`](src/bin/fs.rs) | Attempts reads under `/input` and outside it, then attempts a write to `/output/result.txt`. For a successful input read, provide `/input/data.txt` through a mount; the output write needs a writable `/output` mount. |
-| [`input`](src/bin/input.rs) | Reads stdin to EOF, trims it, and prints it in uppercase. |
-| [`timeout`](src/bin/timeout.rs) | Sleeps for one second in the CLI demo. |
+| [`fs_read`](src/bin/fs_read.rs) | Reads a mounted file and optionally checks it against expected text. |
+| [`fs_write`](src/bin/fs_write.rs) | Writes supplied text to a path on a writable mount. |
+| [`exit_code`](src/bin/exit_code.rs) | Exercises explicit guest exit through Rust's WASI adapter. |
+| [`trap`](src/bin/trap.rs) | A placeholder used by the CLI demo; it currently returns normally. |
 
-The demo CLI runs only `timeout`. To try the others, load their components
+The demo CLI runs only `trap`. To try the others, load their components
 through [`fiber-runtime`](../fiber-runtime/README.md) with the relevant
 execution settings.

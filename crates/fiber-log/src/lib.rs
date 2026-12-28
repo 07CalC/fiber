@@ -1,4 +1,5 @@
+//! Experimental binary log storage. The format is still private.
+
 mod format;
-mod reader;
 mod record;
 mod writer;

@@ -1,10 +1,11 @@
 fn main() -> Result<(), String> {
-    let path = std::env::args()
-        .nth(0)
+    let mut args = std::env::args();
+    let path = args
+        .next()
         .expect("Please provide a file path as an argument.");
 
-    let content = std::env::args()
-        .nth(1)
+    let content = args
+        .next()
         .expect("Please provide content to write to the file as an argument.");
 
     match std::fs::write(&path, content) {

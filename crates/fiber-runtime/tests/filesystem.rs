@@ -2,26 +2,19 @@ mod common;
 
 use std::fs;
 
-use fiber_runtime::{
-    ExecutionStatus,
-    config::{ExecutionConfig, MountPermission},
-};
+use fiber_runtime::{ExecutionConfig, ExecutionStatus, MountPermission, RuntimeErrorStage};
 use tempdir::TempDir;
 
 fn mounted(dir: &TempDir, permission: MountPermission) -> ExecutionConfig {
     ExecutionConfig::new()
-        .mount(
-            dir.path().to_str().unwrap().into(),
-            "/mnt".into(),
-            permission,
-        )
+        .mount(dir.path(), "/mnt", permission)
         .unwrap()
 }
 
 fn run_guest(name: &str, config: ExecutionConfig) -> ExecutionStatus {
     let runtime = common::runtime();
-    let component = runtime.compile(common::fixature(name)).unwrap();
-    runtime.execute(component, config).unwrap().status
+    let component = runtime.compile(common::guest_fixture(name)).unwrap();
+    runtime.execute(&component, config).unwrap().status
 }
 
 #[test]
@@ -64,7 +57,7 @@ fn mount_rejects_a_regular_file() {
     let host_path = file.to_str().unwrap();
 
     let error = ExecutionConfig::new()
-        .mount(host_path.into(), "/mnt".into(), MountPermission::ReadOnly)
+        .mount(&file, "/mnt", MountPermission::ReadOnly)
         .unwrap_err()
         .to_string();
     assert!(error.contains(host_path), "{error}");
@@ -79,13 +72,15 @@ fn execute_reports_a_directory_removed_after_mount_configuration() {
     fs::create_dir(&mount_dir).unwrap();
     let host_path = mount_dir.to_str().unwrap();
     let config = ExecutionConfig::new()
-        .mount(host_path.into(), "/mnt".into(), MountPermission::ReadOnly)
+        .mount(&mount_dir, "/mnt", MountPermission::ReadOnly)
         .unwrap();
     fs::remove_dir(&mount_dir).unwrap();
 
     let runtime = common::runtime();
-    let component = runtime.compile(common::fixature("fs_read")).unwrap();
-    let error = runtime.execute(component, config).unwrap_err().to_string();
-    assert!(error.contains(host_path), "{error}");
-    assert!(error.contains("/mnt"), "{error}");
+    let component = runtime.compile(common::guest_fixture("fs_read")).unwrap();
+    let error = runtime.execute(&component, config).unwrap_err();
+    assert_eq!(error.stage(), RuntimeErrorStage::Configure);
+    let message = error.to_string();
+    assert!(message.contains(host_path), "{message}");
+    assert!(message.contains("/mnt"), "{message}");
 }

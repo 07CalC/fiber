@@ -1,44 +1,17 @@
 use std::time::Duration;
 
-use fiber_runtime::{ExecutionStatus, config::ExecutionConfig, runtime::Runtime};
-use wasmtime::component::Component;
+use fiber_runtime::{
+    CompiledComponent, ExecutionConfig, ExecutionStatus, Runtime, RuntimeErrorStage,
+};
 
-fn guest_component(runtime: &Runtime, body: &str) -> Component {
-    Component::new(
-        &runtime.engine,
-        format!(
-            r#"(component
-                (import "wasi:cli/exit@0.2.12" (instance $exit
-                    (export "exit-with-code" (func (param "status-code" u8)))
-                ))
-                (core func $exit-with-code
-                    (canon lower (func $exit "exit-with-code")))
-                (core module $guest
-                    (import "" "exit-with-code" (func $exit-with-code (param i32)))
-                    (memory 1)
-                    (memory 1 1)
-                    (func $start nop)
-                    (start $start)
-                    (func (export "run") (result i32)
-                        {body}
-                    )
-                )
-                (core instance $guest (instantiate $guest
-                    (with "" (instance (export "exit-with-code" (func $exit-with-code))))
-                ))
-                (func $run (result (result))
-                    (canon lift (core func $guest "run")))
-                (instance $command (export "run" (func $run)))
-                (export "wasi:cli/run@0.2.12" (instance $command))
-            )"#,
-        ),
-    )
-    .unwrap()
+fn guest_component(runtime: &Runtime, body: &str) -> CompiledComponent {
+    let command = include_str!("fixtures/command.wat").replace("unreachable ;; RUN_BODY", body);
+    runtime.compile_bytes(command).unwrap()
 }
 
 fn run_guest(runtime: &Runtime, body: &str) -> ExecutionStatus {
     runtime
-        .execute(guest_component(runtime, body), ExecutionConfig::default())
+        .execute(&guest_component(runtime, body), ExecutionConfig::default())
         .unwrap()
         .status
 }
@@ -49,7 +22,7 @@ fn reports_timeout_and_fuel_exhaustion_during_instantiation() {
 
     let timed_out = runtime
         .execute(
-            guest_component(&runtime, "i32.const 0"),
+            &guest_component(&runtime, "i32.const 0"),
             ExecutionConfig::default().timeout(0),
         )
         .unwrap();
@@ -59,7 +32,7 @@ fn reports_timeout_and_fuel_exhaustion_during_instantiation() {
 
     let out_of_fuel = runtime
         .execute(
-            guest_component(&runtime, "i32.const 0"),
+            &guest_component(&runtime, "i32.const 0"),
             ExecutionConfig::default().fuel_limit(Some(0)),
         )
         .unwrap();
@@ -75,7 +48,7 @@ fn enforces_the_memory_cap_per_linear_memory() {
 
     let initial_allocation = runtime
         .execute(
-            guest_component(&runtime, "i32.const 0"),
+            &guest_component(&runtime, "i32.const 0"),
             ExecutionConfig::default().memory_limit(Some(WASM_PAGE - 1)),
         )
         .unwrap();
@@ -87,7 +60,7 @@ fn enforces_the_memory_cap_per_linear_memory() {
 
     let allowed_growth = runtime
         .execute(
-            guest_component(&runtime, "i32.const 1 memory.grow 0 i32.const 1 i32.ne"),
+            &guest_component(&runtime, "i32.const 1 memory.grow 0 i32.const 1 i32.ne"),
             ExecutionConfig::default().memory_limit(Some(2 * WASM_PAGE)),
         )
         .unwrap();
@@ -95,7 +68,7 @@ fn enforces_the_memory_cap_per_linear_memory() {
 
     let run = |body| {
         runtime
-            .execute(guest_component(&runtime, body), config.clone())
+            .execute(&guest_component(&runtime, body), config.clone())
             .unwrap()
             .status
     };
@@ -138,4 +111,26 @@ fn distinguishes_command_returns_explicit_exits_and_traps() {
         run_guest(&runtime, "unreachable"),
         ExecutionStatus::Trapped(_)
     ));
+}
+
+#[test]
+fn compiled_components_are_reusable_and_bound_to_their_runtime() {
+    let runtime = Runtime::new().unwrap();
+    let component = guest_component(&runtime, "i32.const 0");
+    for _ in 0..2 {
+        let result = runtime
+            .execute(&component, ExecutionConfig::default())
+            .unwrap();
+        assert!(result.status.is_success());
+    }
+
+    let other_runtime = Runtime::new().unwrap();
+    let error = other_runtime
+        .execute(&component, ExecutionConfig::default())
+        .unwrap_err();
+    assert_eq!(error.stage(), RuntimeErrorStage::Instantiate);
+    assert!(error.to_string().contains("different runtime"));
+
+    let error = runtime.compile_bytes(b"invalid component").unwrap_err();
+    assert_eq!(error.stage(), RuntimeErrorStage::Compile);
 }
