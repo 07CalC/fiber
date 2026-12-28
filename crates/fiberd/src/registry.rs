@@ -6,7 +6,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags};
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 /// A deployed namespace identified by a stable ID and a display name.
 pub struct Namespace {
@@ -15,8 +15,15 @@ pub struct Namespace {
     environment: Vec<(String, String)>,
 }
 
-/// The active HTTP deployment for a workflow.
-pub struct HttpWorkflow {
+impl Namespace {
+    pub(crate) fn environment(&self) -> &[(String, String)] {
+        &self.environment
+    }
+}
+
+/// The active deployment and permissions for a workflow.
+#[derive(Clone)]
+pub struct Workflow {
     pub namespace_id: String,
     pub workflow_id: String,
     pub revision: String,
@@ -27,20 +34,26 @@ pub struct HttpWorkflow {
     pub kv_enabled: bool,
 }
 
+pub(crate) struct CronWorkflow {
+    pub workflow: Workflow,
+    pub expression: String,
+}
+
 /// A route and its workflow's namespace and environment.
 pub struct ResolvedHttpWorkflow<'a> {
-    pub workflow: &'a HttpWorkflow,
+    pub workflow: &'a Workflow,
     pub namespace: &'a Namespace,
     pub environment: &'a [(String, String)],
 }
 
-/// An in-memory snapshot of deployed HTTP routes.
-pub struct HttpRegistry {
-    routes: HashMap<String, HttpWorkflow>,
+/// An in-memory snapshot of deployed HTTP and cron workflows.
+pub struct Registry {
+    routes: HashMap<String, Workflow>,
+    cron: Vec<CronWorkflow>,
     namespaces: HashMap<String, Namespace>,
 }
 
-impl HttpRegistry {
+impl Registry {
     /// Load an existing master database off Tokio's async workers.
     pub async fn load(database_path: impl AsRef<Path>) -> Result<Self> {
         let database_path = database_path.as_ref().to_owned();
@@ -53,7 +66,7 @@ impl HttpRegistry {
             })
         })
         .await
-        .context("HTTP registry load task failed")?
+        .context("Workflow registry load task failed")?
     }
 
     /// Look up a namespace by its stable ID, whether or not it has an HTTP route.
@@ -61,8 +74,12 @@ impl HttpRegistry {
         self.namespaces.get(id)
     }
 
-    pub(crate) fn workflows(&self) -> impl Iterator<Item = &HttpWorkflow> {
+    pub(crate) fn http_workflows(&self) -> impl Iterator<Item = &Workflow> {
         self.routes.values()
+    }
+
+    pub(crate) fn cron_workflows(&self) -> &[CronWorkflow] {
+        &self.cron
     }
 
     /// Resolve the exact URI path. The caller passes the path without a query.
@@ -88,16 +105,19 @@ impl HttpRegistry {
 
         let namespaces = Self::read_namespaces(&snapshot)?;
         let mut routes = HashMap::new();
+        let mut cron = Vec::new();
         {
             let mut statement = snapshot.prepare(
                 "SELECT route_path, namespace_id, workflow_id, revision, component_path,
-                        working_directory, database_path, sqlite_enabled, kv_enabled
-                 FROM http_workflows",
+                        working_directory, database_path, sqlite_enabled, kv_enabled,
+                        cron_expression
+                 FROM workflows",
             )?;
             let rows = statement.query_map([], |row| {
                 Ok((
-                    row.get(0)?,
-                    HttpWorkflow {
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, Option<String>>(9)?,
+                    Workflow {
                         namespace_id: row.get(1)?,
                         workflow_id: row.get(2)?,
                         revision: row.get(3)?,
@@ -110,18 +130,36 @@ impl HttpRegistry {
                 ))
             })?;
             for row in rows {
-                let (path, workflow) = row?;
+                let (path, expression, workflow) = row?;
                 ensure!(
                     namespaces.contains_key(&workflow.namespace_id),
-                    "Route '{path}' references unknown namespace '{}'",
+                    "Workflow '{}/{}' references an unknown namespace",
                     workflow.namespace_id,
+                    workflow.workflow_id,
                 );
-                routes.insert(path, workflow);
+                match (path, expression) {
+                    (Some(path), None) => {
+                        routes.insert(path, workflow);
+                    }
+                    (None, Some(expression)) => cron.push(CronWorkflow {
+                        workflow,
+                        expression,
+                    }),
+                    _ => anyhow::bail!(
+                        "Workflow '{}/{}' must declare exactly one trigger",
+                        workflow.namespace_id,
+                        workflow.workflow_id,
+                    ),
+                }
             }
         }
 
         snapshot.commit()?;
-        Ok(Self { routes, namespaces })
+        Ok(Self {
+            routes,
+            cron,
+            namespaces,
+        })
     }
 
     fn read_namespaces(snapshot: &Connection) -> Result<HashMap<String, Namespace>> {

@@ -1,0 +1,16 @@
+package fiber:cron@0.1.0;
+
+interface handler {
+    record context {
+        namespace-id: string,
+        workflow-id: string,
+        scheduled-at-unix-ms: s64,
+    }
+
+    /// Run a workflow at one scheduled occurrence.
+    run: func(trigger: context) -> result;
+}
+
+world workflow-cron {
+    export handler;
+}

@@ -5,13 +5,13 @@ use std::{
 };
 
 use crate::{
-    backend::{ComponentRunState, EpochTicker, MemoryLimitExceeded, build_engine, build_store},
+    backend::{ComponentRunState, EpochTicker, build_engine, build_store},
     config::ExecutionConfig,
     error::{RuntimeError, RuntimeErrorStage},
-    result::{ExecutionMetrics, ExecutionResult, ExecutionStatus},
+    result::{ExecutionMetrics, ExecutionResult, ExecutionStatus, status_from_error},
 };
-use wasmtime::{Engine, Trap, component};
-use wasmtime_wasi::{I32Exit, p2::bindings::sync::Command};
+use wasmtime::{Engine, component};
+use wasmtime_wasi::p2::bindings::sync::Command;
 
 /// A compiled WASI component that can be executed repeatedly by its runtime.
 #[derive(Clone, Debug)]
@@ -87,14 +87,14 @@ impl Runtime {
                 let status = match result {
                     Ok(Ok(())) => ExecutionStatus::Success,
                     Ok(Err(())) => ExecutionStatus::Failed,
-                    Err(error) => Self::status_from_error(error).map_err(|error| {
+                    Err(error) => status_from_error(error).map_err(|error| {
                         RuntimeError::from_backend(RuntimeErrorStage::Execute, error)
                     })?,
                 };
                 (status, execution_time)
             }
             Err(error) => {
-                let status = Self::status_from_error(error).map_err(|error| {
+                let status = status_from_error(error).map_err(|error| {
                     RuntimeError::from_backend(RuntimeErrorStage::Instantiate, error)
                 })?;
                 (status, Duration::ZERO)
@@ -107,22 +107,5 @@ impl Runtime {
             total_time: execution_started.elapsed(),
         };
         Ok(ExecutionResult { status, metrics })
-    }
-
-    fn status_from_error(error: wasmtime::Error) -> wasmtime::Result<ExecutionStatus> {
-        if let Some(exit) = error.downcast_ref::<I32Exit>() {
-            return Ok(ExecutionStatus::Exited(exit.0));
-        }
-        if error.is::<MemoryLimitExceeded>() {
-            return Ok(ExecutionStatus::MemoryExceeded);
-        }
-
-        let status = match error.downcast_ref::<Trap>() {
-            Some(Trap::Interrupt) => ExecutionStatus::Timedout,
-            Some(Trap::OutOfFuel) => ExecutionStatus::FuelExceeded,
-            Some(_) => ExecutionStatus::Trapped(error.root_cause().to_string()),
-            None => return Err(error),
-        };
-        Ok(status)
     }
 }

@@ -8,6 +8,7 @@ const SCHEMA: &str = include_str!("../migrations/0001_http_registry.sql");
 const NAMESPACE_NAMES: &str = include_str!("../migrations/0002_namespace_names.sql");
 const WORKFLOW_SQLITE: &str = include_str!("../migrations/0003_workflow_sqlite.sql");
 const WORKFLOW_KV: &str = include_str!("../migrations/0004_workflow_kv.sql");
+const WORKFLOW_CRON: &str = include_str!("../migrations/0005_cron_workflows.sql");
 const DEPLOYMENTS: &str = include_str!("fixtures/deployed_http.sql");
 
 fn seed(path: &Path) -> Connection {
@@ -16,6 +17,7 @@ fn seed(path: &Path) -> Connection {
     connection.execute_batch(NAMESPACE_NAMES).unwrap();
     connection.execute_batch(WORKFLOW_SQLITE).unwrap();
     connection.execute_batch(WORKFLOW_KV).unwrap();
+    connection.execute_batch(WORKFLOW_CRON).unwrap();
     connection.execute_batch(DEPLOYMENTS).unwrap();
     connection
 }
@@ -84,6 +86,7 @@ async fn adding_namespace_names_preserves_deployed_state() {
     connection.execute_batch(NAMESPACE_NAMES).unwrap();
     connection.execute_batch(WORKFLOW_SQLITE).unwrap();
     connection.execute_batch(WORKFLOW_KV).unwrap();
+    connection.execute_batch(WORKFLOW_CRON).unwrap();
     let registry = HttpRegistry::load(&database_path).await.unwrap();
     let route = registry.resolve("/alpha").unwrap();
 
@@ -114,7 +117,7 @@ fn rejects_duplicate_paths_across_namespaces() {
     let connection = seed(&dir.path().join("master.sqlite"));
     let error = connection
         .execute(
-            "UPDATE http_workflows SET route_path = '/alpha' WHERE namespace_id = 'beta'",
+            "UPDATE workflows SET route_path = '/alpha' WHERE namespace_id = 'beta'",
             [],
         )
         .unwrap_err();
@@ -123,6 +126,22 @@ fn rejects_duplicate_paths_across_namespaces() {
         error.sqlite_error_code(),
         Some(ErrorCode::ConstraintViolation)
     );
+}
+
+#[test]
+fn requires_exactly_one_trigger() {
+    let dir = TempDir::new("fiberd_trigger_constraint").unwrap();
+    let connection = seed(&dir.path().join("master.sqlite"));
+    for sql in [
+        "UPDATE workflows SET cron_expression = '* * * * *' WHERE namespace_id = 'alpha'",
+        "UPDATE workflows SET route_path = NULL WHERE namespace_id = 'alpha'",
+    ] {
+        let error = connection.execute(sql, []).unwrap_err();
+        assert_eq!(
+            error.sqlite_error_code(),
+            Some(ErrorCode::ConstraintViolation)
+        );
+    }
 }
 
 #[tokio::test]
@@ -134,7 +153,7 @@ async fn existing_snapshot_does_not_change_on_deployment() {
     connection
         .execute_batch(
             "BEGIN;
-             UPDATE http_workflows SET revision = 'v2' WHERE namespace_id = 'alpha';
+             UPDATE workflows SET revision = 'v2' WHERE namespace_id = 'alpha';
              UPDATE namespaces SET name = 'Renamed Alpha' WHERE id = 'alpha';
              COMMIT;",
         )

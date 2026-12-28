@@ -6,7 +6,7 @@ INSERT INTO namespace_environment (namespace_id, name, value) VALUES
     ('beta', 'LABEL', 'second'),
     ('beta', 'BETA_ONLY', 'private to beta');
 
-INSERT INTO http_workflows (
+INSERT INTO workflows (
     namespace_id, workflow_id, revision, route_path,
     component_path, working_directory, database_path
 ) VALUES

@@ -56,14 +56,14 @@ async fn http_workflows_keep_sqlite_writes_in_their_own_database() {
     }
     connection
         .execute_batch(
-            "UPDATE http_workflows SET sqlite_enabled = 1;
-             INSERT INTO http_workflows (
+            "UPDATE workflows SET sqlite_enabled = 1;
+             INSERT INTO workflows (
                  namespace_id, workflow_id, revision, route_path,
                  component_path, working_directory, database_path
              )
              SELECT 'empty', workflow_id, revision, '/disabled',
                     component_path, working_directory, database_path
-             FROM http_workflows WHERE route_path = '/alpha';",
+             FROM workflows WHERE route_path = '/alpha';",
         )
         .unwrap();
 
@@ -101,21 +101,21 @@ async fn http_workflows_get_persistent_private_kv_when_enabled() {
     let connection = seed_deployments(&master, "examples/kv_workflow.wasm");
     connection
         .execute_batch(
-            "UPDATE http_workflows SET kv_enabled = 1;
-             INSERT INTO http_workflows (
+            "UPDATE workflows SET kv_enabled = 1;
+             INSERT INTO workflows (
                  namespace_id, workflow_id, revision, route_path,
                  component_path, working_directory, database_path, kv_enabled
              )
              SELECT namespace_id, 'another', revision, '/another',
                     component_path, working_directory, database_path, 1
-             FROM http_workflows WHERE route_path = '/alpha';
-             INSERT INTO http_workflows (
+             FROM workflows WHERE route_path = '/alpha';
+             INSERT INTO workflows (
                  namespace_id, workflow_id, revision, route_path,
                  component_path, working_directory, database_path
              )
              SELECT 'empty', workflow_id, revision, '/disabled',
                     component_path, working_directory, database_path
-             FROM http_workflows WHERE route_path = '/alpha';",
+             FROM workflows WHERE route_path = '/alpha';",
         )
         .unwrap();
 
@@ -158,6 +158,53 @@ async fn http_workflows_get_persistent_private_kv_when_enabled() {
     server.stop().await;
 }
 
+#[tokio::test]
+async fn cron_invokes_a_real_guest_while_http_is_served() {
+    let dir = TempDir::new("fiberd_cron_workflow").unwrap();
+    let master = dir.path().join("master.sqlite");
+    let connection = seed_deployments(&master, "http_workflow.wasm");
+    let cron_dir = dir.path().join("scheduled");
+    fs::create_dir(&cron_dir).unwrap();
+    connection
+        .execute(
+            "INSERT INTO workflows (
+                 namespace_id, workflow_id, revision, cron_expression,
+                 component_path, working_directory, database_path
+             ) VALUES ('beta', 'report', 'v1', '* * * * * *', ?1, ?2, ?3)",
+            params![
+                guest_path("examples/cron_workflow.wasm").to_str().unwrap(),
+                cron_dir.to_str().unwrap(),
+                dir.path().join("scheduled.sqlite").to_str().unwrap()
+            ],
+        )
+        .unwrap();
+
+    let server = TestServer::start(&master).await;
+    assert_eq!(request(server.address, "GET", "/beta", "").await.0, 200,);
+
+    let log = cron_dir.join("ticks.txt");
+    let line = timeout(Duration::from_secs(8), async {
+        loop {
+            if let Ok(log) = tokio::fs::read_to_string(&log).await
+                && let Some((line, _)) = log.split_once('\n')
+            {
+                break line.to_owned();
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let fields: Vec<_> = line.split_whitespace().collect();
+    assert_eq!(fields[0], "beta/report");
+    let scheduled: i64 = fields[1].parse().unwrap();
+    assert!(scheduled > 0);
+    assert_eq!(scheduled % 1000, 0);
+    assert_eq!(fields[2], "second");
+    assert!(!dir.path().join("beta/ticks.txt").exists());
+    server.stop().await;
+}
+
 struct TestServer {
     address: SocketAddr,
     stop: oneshot::Sender<()>,
@@ -194,6 +241,7 @@ fn seed_deployments(master: &Path, component: &str) -> Connection {
         include_str!("../migrations/0002_namespace_names.sql"),
         include_str!("../migrations/0003_workflow_sqlite.sql"),
         include_str!("../migrations/0004_workflow_kv.sql"),
+        include_str!("../migrations/0005_cron_workflows.sql"),
         include_str!("fixtures/deployed_http.sql"),
     ] {
         connection.execute_batch(sql).unwrap();
@@ -210,7 +258,7 @@ fn seed_deployments(master: &Path, component: &str) -> Connection {
         fs::write(workspace.join("message.txt"), message).unwrap();
         connection
             .execute(
-                "UPDATE http_workflows
+                "UPDATE workflows
                  SET component_path = ?1, working_directory = ?2, database_path = ?3
                  WHERE namespace_id = ?4",
                 params![

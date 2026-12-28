@@ -48,6 +48,14 @@ may import `fiber:kv/keyspace@0.1.0` and use `get`, `set`, and `delete` without
 supplying a namespace or workflow ID. Calls likewise return `not-enabled`
 when no keyspace is attached.
 
+## Run a cron component
+
+`WorkflowRuntime::compile_cron` validates a component that exports
+[`fiber:cron/handler@0.1.0`](../../wit/fiber-cron/workflow.wit).
+`execute_cron` takes the scheduled context and reports an `ExecutionStatus`.
+It uses the same per-invocation WASI store and host capabilities as HTTP.
+The daemon owns scheduling and overlap policy.
+
 ## Per-execution configuration
 
 [`ExecutionConfig`](src/config.rs) controls what the guest receives and can

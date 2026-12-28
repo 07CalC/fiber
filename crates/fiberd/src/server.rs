@@ -11,31 +11,38 @@ use bytes::Bytes;
 use fiber_http::{MAX_BODY_BYTES, RequestBody, RequestBodyError, buffer_request};
 use fiber_kv::Store;
 use fiber_runtime::{
-    ExecutionConfig, FileSystemConfig, HttpComponent, HttpExecutionConfig, HttpRuntime, Mount,
-    MountPermission,
+    ExecutionConfig, FileSystemConfig, HttpComponent, Mount, MountPermission,
+    WorkflowExecutionConfig, WorkflowRuntime,
 };
 use fiber_sqlite::Database;
 use http::{Request, Response, StatusCode};
-use tokio::net::TcpListener;
+use tokio::{net::TcpListener, sync::Semaphore, task::JoinSet};
 
-use crate::HttpRegistry;
+use crate::{
+    Namespace, Registry, Workflow,
+    cron::{CronJob, compile_jobs},
+};
 
-/// The deployed HTTP routes and their precompiled guest handlers.
-pub struct HttpService {
-    registry: HttpRegistry,
-    runtime: HttpRuntime,
+const MAX_CRON_RUNS: usize = 16;
+
+/// The deployed workflows and their precompiled trigger handlers.
+pub struct Service {
+    registry: Registry,
+    runtime: WorkflowRuntime,
     components: HashMap<PathBuf, HttpComponent>,
+    cron_jobs: Vec<Arc<CronJob>>,
+    cron_capacity: Semaphore,
     kv: Option<Store>,
 }
 
-impl HttpService {
+impl Service {
     pub async fn load(database_path: impl AsRef<Path>) -> Result<Self> {
         let database_path = database_path.as_ref().to_owned();
-        let registry = HttpRegistry::load(&database_path).await?;
+        let registry = Registry::load(&database_path).await?;
         tokio::task::spawn_blocking(move || {
-            let runtime = HttpRuntime::new()?;
+            let runtime = WorkflowRuntime::new()?;
             let mut components = HashMap::new();
-            for workflow in registry.workflows() {
+            for workflow in registry.http_workflows() {
                 if let Entry::Vacant(entry) = components.entry(workflow.component_path.clone()) {
                     let component = runtime.compile(entry.key()).with_context(|| {
                         format!(
@@ -46,7 +53,12 @@ impl HttpService {
                     entry.insert(component);
                 }
             }
-            let kv = if registry.workflows().any(|workflow| workflow.kv_enabled) {
+            let cron_jobs = compile_jobs(&registry, &runtime)?;
+            let kv_enabled = registry
+                .http_workflows()
+                .any(|workflow| workflow.kv_enabled)
+                || cron_jobs.iter().any(|job| job.workflow.kv_enabled);
+            let kv = if kv_enabled {
                 let master_path = database_path.canonicalize()?;
                 let resources_path = master_path.with_file_name("resources.sqlite");
                 ensure!(
@@ -61,11 +73,13 @@ impl HttpService {
                 registry,
                 runtime,
                 components,
+                cron_jobs,
+                cron_capacity: Semaphore::new(MAX_CRON_RUNS),
                 kv,
             })
         })
         .await
-        .context("HTTP workflow compilation task failed")?
+        .context("Workflow compilation task failed")?
     }
 
     pub async fn serve(
@@ -74,7 +88,19 @@ impl HttpService {
         shutdown: impl Future<Output = ()>,
     ) -> io::Result<()> {
         let state = Arc::new(self);
-        fiber_http::serve(
+        let mut schedules = JoinSet::new();
+        for job in &state.cron_jobs {
+            let job = Arc::clone(job);
+            let state = Arc::clone(&state);
+            schedules.spawn(async move {
+                // The namespace was checked when loading this registry snapshot.
+                if let Some(namespace) = state.registry.namespace(&job.workflow.namespace_id) {
+                    let config = state.execution_config(&job.workflow, namespace);
+                    job.run(&state.runtime, config, &state.cron_capacity).await;
+                }
+            });
+        }
+        let result = fiber_http::serve(
             listener,
             move |request| {
                 let state = Arc::clone(&state);
@@ -82,7 +108,9 @@ impl HttpService {
             },
             shutdown,
         )
-        .await
+        .await;
+        schedules.shutdown().await;
+        result
     }
 
     async fn handle(&self, request: Request<RequestBody>) -> Response<Bytes> {
@@ -101,29 +129,7 @@ impl HttpService {
                 return response(StatusCode::BAD_REQUEST, "Invalid request body\n");
             }
         };
-        let config = ExecutionConfig {
-            envs: route.environment.to_vec(),
-            file_system: FileSystemConfig {
-                mounts: vec![Mount {
-                    host_path: route.workflow.working_directory.clone(),
-                    guest_path: "/".into(),
-                    permission: MountPermission::ReadWrite,
-                }],
-            },
-            ..ExecutionConfig::default().memory_limit(Some(64 * 1024 * 1024))
-        };
-        let config = HttpExecutionConfig {
-            wasi: config,
-            database: route
-                .workflow
-                .sqlite_enabled
-                .then(|| Database::new(route.workflow.database_path.clone())),
-            kv: self
-                .kv
-                .as_ref()
-                .filter(|_| route.workflow.kv_enabled)
-                .map(|store| store.keyspace(&route.namespace.id, &route.workflow.workflow_id)),
-        };
+        let config = self.execution_config(route.workflow, route.namespace);
         match self
             .runtime
             .execute(component, config, request, MAX_BODY_BYTES)
@@ -139,6 +145,35 @@ impl HttpService {
                 );
                 response(StatusCode::BAD_GATEWAY, "Guest workflow failed\n")
             }
+        }
+    }
+
+    fn execution_config(
+        &self,
+        workflow: &Workflow,
+        namespace: &Namespace,
+    ) -> WorkflowExecutionConfig {
+        let wasi = ExecutionConfig {
+            envs: namespace.environment().to_vec(),
+            file_system: FileSystemConfig {
+                mounts: vec![Mount {
+                    host_path: workflow.working_directory.clone(),
+                    guest_path: "/".into(),
+                    permission: MountPermission::ReadWrite,
+                }],
+            },
+            ..ExecutionConfig::default().memory_limit(Some(64 * 1024 * 1024))
+        };
+        WorkflowExecutionConfig {
+            wasi,
+            database: workflow
+                .sqlite_enabled
+                .then(|| Database::new(workflow.database_path.clone())),
+            kv: self
+                .kv
+                .as_ref()
+                .filter(|_| workflow.kv_enabled)
+                .map(|store| store.keyspace(&namespace.id, &workflow.workflow_id)),
         }
     }
 }

@@ -1,5 +1,10 @@
 use std::time::Duration;
 
+use wasmtime::{Error, Trap};
+use wasmtime_wasi::I32Exit;
+
+use crate::backend::MemoryLimitExceeded;
+
 #[derive(Debug, Clone)]
 pub struct ExecutionResult {
     pub status: ExecutionStatus,
@@ -25,6 +30,22 @@ impl ExecutionStatus {
     /// Whether the command returned success or explicitly exited with code zero.
     pub fn is_success(&self) -> bool {
         matches!(self, Self::Success | Self::Exited(0))
+    }
+}
+
+pub(crate) fn status_from_error(error: Error) -> wasmtime::Result<ExecutionStatus> {
+    if let Some(exit) = error.downcast_ref::<I32Exit>() {
+        return Ok(ExecutionStatus::Exited(exit.0));
+    }
+    if error.is::<MemoryLimitExceeded>() {
+        return Ok(ExecutionStatus::MemoryExceeded);
+    }
+
+    match error.downcast_ref::<Trap>() {
+        Some(Trap::Interrupt) => Ok(ExecutionStatus::Timedout),
+        Some(Trap::OutOfFuel) => Ok(ExecutionStatus::FuelExceeded),
+        Some(_) => Ok(ExecutionStatus::Trapped(error.root_cause().to_string())),
+        None => Err(error),
     }
 }
 

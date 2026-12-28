@@ -1,7 +1,7 @@
 use std::{env, net::SocketAddr};
 
 use anyhow::{Context, Result, ensure};
-use fiberd::HttpService;
+use fiberd::Service;
 use tokio::net::TcpListener;
 
 const USAGE: &str = "Usage: fiberd <master.sqlite> [listen-address]";
@@ -23,7 +23,7 @@ async fn main() -> Result<()> {
         .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 3000)));
     ensure!(arguments.next().is_none(), "{USAGE}");
 
-    let service = HttpService::load(database).await?;
+    let service = Service::load(database).await?;
     let listener = TcpListener::bind(address)
         .await
         .with_context(|| format!("Could not listen on {address}"))?;

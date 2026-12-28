@@ -1,10 +1,10 @@
 # fiberd
 
-`fiberd` can serve a deployed WASI Preview 2 HTTP component over HTTP/1. It
-loads a read-only snapshot of the master SQLite database through Tokio, checks
-and compiles the components at startup, and uses the in-memory snapshot for
-exact-path routing. Each request runs in a fresh store with its namespace's
-environment variables and its workflow directory mounted at `/`.
+`fiberd` serves deployed WASI Preview 2 HTTP components and runs scheduled
+cron workflows. It loads a read-only snapshot of the master SQLite database
+through Tokio and checks and compiles components at startup. Each invocation
+runs in a fresh store with its namespace's environment variables and its
+workflow directory mounted at `/`.
 
 [`migrations/0001_http_registry.sql`](migrations/0001_http_registry.sql) defines
 the initial schema for namespace IDs, plain environment variables, and active
@@ -12,7 +12,10 @@ HTTP deployments. [`0002_namespace_names.sql`](migrations/0002_namespace_names.s
 adds required display names and uses each existing namespace's ID as its
 initial name. [`0003_workflow_sqlite.sql`](migrations/0003_workflow_sqlite.sql)
 and [`0004_workflow_kv.sql`](migrations/0004_workflow_kv.sql) add deployment-level
-permissions for guest SQLite and KV access. Display names can
+permissions for guest SQLite and KV access.
+[`0005_cron_workflows.sql`](migrations/0005_cron_workflows.sql) preserves those
+deployments in a shared `workflows` table that requires exactly one HTTP or
+cron trigger per workflow. Display names can
 change; routes and resource scope still use the stable ID. Each deployment
 records its revision and provisioned component, working directory, and
 database paths. Store absolute paths in
@@ -42,9 +45,10 @@ sqlite3 -bail "$db" < crates/fiberd/migrations/0001_http_registry.sql
 sqlite3 -bail "$db" < crates/fiberd/migrations/0002_namespace_names.sql
 sqlite3 -bail "$db" < crates/fiberd/migrations/0003_workflow_sqlite.sql
 sqlite3 -bail "$db" < crates/fiberd/migrations/0004_workflow_kv.sql
+sqlite3 -bail "$db" < crates/fiberd/migrations/0005_cron_workflows.sql
 sqlite3 -bail "$db" < crates/fiberd/tests/fixtures/deployed_http.sql
 sqlite3 -bail "$db" <<SQL
-UPDATE http_workflows
+UPDATE workflows
 SET component_path = '$demo/workflow.wasm',
     working_directory = '$demo/' || namespace_id,
     database_path = '$demo/' || namespace_id || '.sqlite';
@@ -74,7 +78,7 @@ on `/alpha`:
 ```sh
 cp "${CARGO_TARGET_DIR:-target}/wasm32-wasip2/release/examples/sqlite_workflow.wasm" "$demo/counter.wasm"
 sqlite3 -bail "$demo/alpha.sqlite" 'CREATE TABLE counters (name TEXT PRIMARY KEY, hits INTEGER NOT NULL);'
-sqlite3 -bail "$db" "UPDATE http_workflows SET component_path = '$demo/counter.wasm', sqlite_enabled = 1 WHERE route_path = '/alpha';"
+sqlite3 -bail "$db" "UPDATE workflows SET component_path = '$demo/counter.wasm', sqlite_enabled = 1 WHERE route_path = '/alpha';"
 cargo run --locked -p fiberd -- "$db" 127.0.0.1:3000
 ```
 
@@ -91,7 +95,7 @@ Stop the daemon and deploy the KV example on `/beta`:
 
 ```sh
 cp "${CARGO_TARGET_DIR:-target}/wasm32-wasip2/release/examples/kv_workflow.wasm" "$demo/kv.wasm"
-sqlite3 -bail "$db" "UPDATE http_workflows SET component_path = '$demo/kv.wasm', kv_enabled = 1 WHERE route_path = '/beta';"
+sqlite3 -bail "$db" "UPDATE workflows SET component_path = '$demo/kv.wasm', kv_enabled = 1 WHERE route_path = '/beta';"
 cargo run --locked -p fiberd -- "$db" 127.0.0.1:3000
 ```
 
@@ -108,14 +112,43 @@ any KV-enabled workflow. Values survive a restart. The guest calls the
 [typed KV interface](../../wit/fiber-kv/workflow.wit) with keys and values
 only; the daemon selects the namespace and workflow scope.
 
+## Try a cron workflow
+
+Stop the daemon and add a schedule alongside the HTTP routes:
+
+```sh
+mkdir -p "$demo/report"
+cp "${CARGO_TARGET_DIR:-target}/wasm32-wasip2/release/examples/cron_workflow.wasm" "$demo/cron.wasm"
+sqlite3 -bail "$db" <<SQL
+INSERT INTO workflows (
+    namespace_id, workflow_id, revision, cron_expression,
+    component_path, working_directory, database_path
+) VALUES (
+    'beta', 'report', 'v1', '*/5 * * * * *',
+    '$demo/cron.wasm', '$demo/report', '$demo/report.sqlite'
+);
+SQL
+cargo run --locked -p fiberd -- "$db" 127.0.0.1:3000
+```
+
+The [cron guest](../fiber-guest/examples/cron_workflow.rs) appends a line to
+`$demo/report/ticks.txt` every five seconds with its workflow identity, the
+scheduled timestamp in Unix milliseconds, and the namespace's `LABEL`.
+HTTP routes keep working while it runs.
+
+Schedules use UTC, with five fields or an optional leading seconds field. A
+workflow does not overlap with itself or replay ticks it missed. The prototype
+limits cron runs to five seconds and up to 16 simultaneous cron invocations;
+ticks skipped for lack of capacity are not retried.
+
 ## Registry API and tests
 
-Call `HttpRegistry::load` inside a Tokio runtime at startup or when refreshing
+Call `Registry::load` inside a Tokio runtime at startup or when refreshing
 the registry. Pass the request URI's path to `resolve`. It returns the active
 workflow, its named namespace, and that namespace's environment, or `None` for
 an unmatched path. Use `namespace(id)` to look up a namespace that has no
 HTTP route yet.
-Run `make test` to build the guest and run the integration tests, including
-real HTTP requests to the WASI guest. When writing deployments, enable SQLite
+Run `make test` to build the guests and run the integration tests, including
+real HTTP requests and scheduled invocations. When writing deployments, enable SQLite
 foreign keys on each writer connection and publish active records in a
 transaction.
