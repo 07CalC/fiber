@@ -1,4 +1,5 @@
 use fiber_kv::Keyspace;
+use fiber_queue::NamespaceQueue;
 use fiber_sqlite::Database;
 use wasmtime::{Engine, ResourceLimiter, Result, Store, StoreLimits, StoreLimitsBuilder};
 use wasmtime_wasi::{ResourceTable, WasiCtx, WasiCtxView, WasiView};
@@ -28,6 +29,7 @@ pub(crate) fn build_store(
         http_hooks: DenyOutgoingHttp,
         database: None,
         kv: None,
+        queue: None,
     };
     let mut store = Store::new(engine, state);
     if memory_limit.is_some() {
@@ -57,6 +59,7 @@ pub(crate) struct ComponentRunState {
     pub(super) http_hooks: DenyOutgoingHttp,
     pub(crate) database: Option<Database>,
     pub(crate) kv: Option<Keyspace>,
+    pub(crate) queue: Option<NamespaceQueue>,
 }
 
 impl ResourceLimiter for ComponentRunState {

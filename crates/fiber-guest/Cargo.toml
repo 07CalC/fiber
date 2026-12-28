@@ -23,3 +23,11 @@ crate-type = ["cdylib"]
 [[example]]
 name = "cron_workflow"
 crate-type = ["cdylib"]
+
+[[example]]
+name = "queue_producer"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "queue_workflow"
+crate-type = ["cdylib"]

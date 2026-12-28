@@ -1,12 +1,14 @@
 mod epoch;
 mod http;
 mod kv;
+mod queue;
 mod sqlite;
 mod store;
 mod wasi;
 
 pub(crate) use epoch::EpochTicker;
 pub(crate) use kv::link_workflow_kv;
+pub(crate) use queue::{WorkflowQueuePre, link_workflow_queue, push_delivery};
 pub(crate) use sqlite::link_workflow_sqlite;
 pub(crate) use store::{ComponentRunState, MemoryLimitExceeded, build_store};
 

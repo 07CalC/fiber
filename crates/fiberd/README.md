@@ -1,10 +1,10 @@
 # fiberd
 
-`fiberd` serves deployed WASI Preview 2 HTTP components and runs scheduled
-cron workflows. It loads a read-only snapshot of the master SQLite database
-through Tokio and checks and compiles components at startup. Each invocation
-runs in a fresh store with its namespace's environment variables and its
-workflow directory mounted at `/`.
+`fiberd` serves deployed WASI Preview 2 HTTP components, runs scheduled
+cron workflows, and delivers durable queue jobs. It loads a read-only snapshot
+of the master SQLite database through Tokio and checks and compiles components
+at startup. Each invocation runs in a fresh store with its namespace's
+environment variables and its workflow directory mounted at `/`.
 
 [`migrations/0001_http_registry.sql`](migrations/0001_http_registry.sql) defines
 the initial schema for namespace IDs, plain environment variables, and active
@@ -15,7 +15,8 @@ and [`0004_workflow_kv.sql`](migrations/0004_workflow_kv.sql) add deployment-lev
 permissions for guest SQLite and KV access.
 [`0005_cron_workflows.sql`](migrations/0005_cron_workflows.sql) preserves those
 deployments in a shared `workflows` table that requires exactly one HTTP or
-cron trigger per workflow. Display names can
+cron trigger per workflow. [`0006_queue_workflows.sql`](migrations/0006_queue_workflows.sql)
+adds the queue trigger and enqueue permission. Display names can
 change; routes and resource scope still use the stable ID. Each deployment
 records its revision and provisioned component, working directory, and
 database paths. Store absolute paths in
@@ -46,6 +47,7 @@ sqlite3 -bail "$db" < crates/fiberd/migrations/0002_namespace_names.sql
 sqlite3 -bail "$db" < crates/fiberd/migrations/0003_workflow_sqlite.sql
 sqlite3 -bail "$db" < crates/fiberd/migrations/0004_workflow_kv.sql
 sqlite3 -bail "$db" < crates/fiberd/migrations/0005_cron_workflows.sql
+sqlite3 -bail "$db" < crates/fiberd/migrations/0006_queue_workflows.sql
 sqlite3 -bail "$db" < crates/fiberd/tests/fixtures/deployed_http.sql
 sqlite3 -bail "$db" <<SQL
 UPDATE workflows
@@ -140,6 +142,41 @@ Schedules use UTC, with five fields or an optional leading seconds field. A
 workflow does not overlap with itself or replay ticks it missed. The prototype
 limits cron runs to five seconds and up to 16 simultaneous cron invocations;
 ticks skipped for lack of capacity are not retried.
+
+## Try a queue workflow
+
+Stop the daemon and deploy an HTTP producer on `/alpha` and a queue consumer
+in the same namespace:
+
+```sh
+mkdir -p "$demo/report-worker"
+cp "${CARGO_TARGET_DIR:-target}/wasm32-wasip2/release/examples/queue_producer.wasm" "$demo/producer.wasm"
+cp "${CARGO_TARGET_DIR:-target}/wasm32-wasip2/release/examples/queue_workflow.wasm" "$demo/consumer.wasm"
+sqlite3 -bail "$db" <<SQL
+UPDATE workflows SET component_path = '$demo/producer.wasm', queue_enabled = 1
+WHERE route_path = '/alpha';
+INSERT INTO workflows (
+    namespace_id, workflow_id, revision, queue_key,
+    component_path, working_directory, database_path
+) VALUES (
+    'alpha', 'report-worker', 'v1', 'reports',
+    '$demo/consumer.wasm', '$demo/report-worker', '$demo/report-worker.sqlite'
+);
+SQL
+cargo run --locked -p fiberd -- "$db" 127.0.0.1:3000
+```
+
+From another terminal, `curl -fsS --data 'weekly report' http://127.0.0.1:3000/alpha`
+returns a job ID. The worker writes the payload to `$demo/report-worker/<job-id>.txt`
+and then acknowledges it. The producer needs `queue_enabled = 1` to enqueue.
+The consumer gets its leased job handle from its trigger.
+
+Jobs are stored in `resources.sqlite`. `fiberd` leases a job for 30 seconds;
+the receiving guest may renew the lease or acknowledge the job through the
+[WIT job resource](../../wit/fiber-queue/workflow.wit). A run that finishes
+without acknowledging leaves the job available after expiry. Use the stable
+job ID to make effects safe to repeat. Each namespace can have only one
+subscriber per delivery key, and pending jobs do not need an active subscriber.
 
 ## Registry API and tests
 

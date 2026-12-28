@@ -5,6 +5,7 @@ pub mod config;
 mod cron;
 mod error;
 mod http;
+mod queue;
 mod result;
 pub mod runtime;
 mod workflow;
@@ -16,6 +17,7 @@ pub use config::{
 pub use cron::{CronComponent, CronContext};
 pub use error::{RuntimeError, RuntimeErrorStage};
 pub use http::HttpComponent;
+pub use queue::QueueComponent;
 pub use result::{ExecutionMetrics, ExecutionResult, ExecutionStatus};
 pub use runtime::{CompiledComponent, Runtime};
 pub use workflow::{WorkflowExecutionConfig, WorkflowRuntime};

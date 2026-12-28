@@ -9,6 +9,7 @@ const NAMESPACE_NAMES: &str = include_str!("../migrations/0002_namespace_names.s
 const WORKFLOW_SQLITE: &str = include_str!("../migrations/0003_workflow_sqlite.sql");
 const WORKFLOW_KV: &str = include_str!("../migrations/0004_workflow_kv.sql");
 const WORKFLOW_CRON: &str = include_str!("../migrations/0005_cron_workflows.sql");
+const WORKFLOW_QUEUE: &str = include_str!("../migrations/0006_queue_workflows.sql");
 const DEPLOYMENTS: &str = include_str!("fixtures/deployed_http.sql");
 
 fn seed(path: &Path) -> Connection {
@@ -18,6 +19,7 @@ fn seed(path: &Path) -> Connection {
     connection.execute_batch(WORKFLOW_SQLITE).unwrap();
     connection.execute_batch(WORKFLOW_KV).unwrap();
     connection.execute_batch(WORKFLOW_CRON).unwrap();
+    connection.execute_batch(WORKFLOW_QUEUE).unwrap();
     connection.execute_batch(DEPLOYMENTS).unwrap();
     connection
 }
@@ -87,6 +89,7 @@ async fn adding_namespace_names_preserves_deployed_state() {
     connection.execute_batch(WORKFLOW_SQLITE).unwrap();
     connection.execute_batch(WORKFLOW_KV).unwrap();
     connection.execute_batch(WORKFLOW_CRON).unwrap();
+    connection.execute_batch(WORKFLOW_QUEUE).unwrap();
     let registry = HttpRegistry::load(&database_path).await.unwrap();
     let route = registry.resolve("/alpha").unwrap();
 
@@ -94,6 +97,7 @@ async fn adding_namespace_names_preserves_deployed_state() {
     assert_eq!(route.workflow.workflow_id, "echo");
     assert!(!route.workflow.sqlite_enabled);
     assert!(!route.workflow.kv_enabled);
+    assert!(!route.workflow.queue_enabled);
     assert_eq!(environment_pairs(route.environment), [("LABEL", "first")]);
     let violations: i64 = connection
         .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
@@ -134,6 +138,7 @@ fn requires_exactly_one_trigger() {
     let connection = seed(&dir.path().join("master.sqlite"));
     for sql in [
         "UPDATE workflows SET cron_expression = '* * * * *' WHERE namespace_id = 'alpha'",
+        "UPDATE workflows SET queue_key = 'reports' WHERE namespace_id = 'alpha'",
         "UPDATE workflows SET route_path = NULL WHERE namespace_id = 'alpha'",
     ] {
         let error = connection.execute(sql, []).unwrap_err();
@@ -142,6 +147,30 @@ fn requires_exactly_one_trigger() {
             Some(ErrorCode::ConstraintViolation)
         );
     }
+}
+
+#[test]
+fn allows_one_queue_subscriber_per_namespace_and_delivery_key() {
+    let dir = TempDir::new("fiberd_queue_subscription").unwrap();
+    let connection = seed(&dir.path().join("master.sqlite"));
+    connection
+        .execute_batch("UPDATE workflows SET route_path = NULL, queue_key = 'reports';")
+        .unwrap();
+
+    let duplicate = connection.execute(
+        "INSERT INTO workflows (
+             namespace_id, workflow_id, revision, queue_key,
+             component_path, working_directory, database_path
+         )
+         SELECT namespace_id, 'another', revision, queue_key,
+                component_path, working_directory, database_path
+         FROM workflows WHERE namespace_id = 'alpha'",
+        [],
+    );
+    assert_eq!(
+        duplicate.unwrap_err().sqlite_error_code(),
+        Some(ErrorCode::ConstraintViolation),
+    );
 }
 
 #[tokio::test]

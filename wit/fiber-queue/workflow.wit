@@ -1,0 +1,39 @@
+package fiber:queue@0.1.0;
+
+interface queue {
+    enum error {
+        not-enabled,
+        invalid-delivery-key,
+        payload-too-large,
+        lease-lost,
+        busy,
+        unavailable,
+    }
+
+    resource job {
+        id: func() -> string;
+        payload: func() -> list<u8>;
+        attempt: func() -> u64;
+        ack: func() -> result<_, error>;
+        renew: func() -> result<_, error>;
+    }
+
+    /// Enqueue in the current namespace and return the stable job ID.
+    enqueue: func(delivery-key: string, payload: list<u8>) -> result<string, error>;
+}
+
+interface handler {
+    use queue.{job};
+
+    /// Handle a leased delivery. Returning does not acknowledge it.
+    run: func(delivery: job) -> result;
+}
+
+world queue-producer {
+    import queue;
+}
+
+world workflow-queue {
+    import queue;
+    export handler;
+}

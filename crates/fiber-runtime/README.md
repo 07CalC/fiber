@@ -56,6 +56,15 @@ when no keyspace is attached.
 It uses the same per-invocation WASI store and host capabilities as HTTP.
 The daemon owns scheduling and overlap policy.
 
+## Run a queue component
+
+`WorkflowRuntime::compile_queue` validates a component that exports the
+[`fiber:queue` handler](../../wit/fiber-queue/workflow.wit). `execute_queue`
+passes it a host-owned job resource for one delivery attempt. Dropping the
+handle or returning from the handler does not acknowledge the job. The daemon
+can also attach a namespace queue through `WorkflowExecutionConfig` for guests
+allowed to enqueue.
+
 ## Per-execution configuration
 
 [`ExecutionConfig`](src/config.rs) controls what the guest receives and can

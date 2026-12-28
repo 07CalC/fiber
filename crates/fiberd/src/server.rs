@@ -10,6 +10,7 @@ use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
 use fiber_http::{MAX_BODY_BYTES, RequestBody, RequestBodyError, buffer_request};
 use fiber_kv::Store;
+use fiber_queue::Store as QueueStore;
 use fiber_runtime::{
     ExecutionConfig, FileSystemConfig, HttpComponent, Mount, MountPermission,
     WorkflowExecutionConfig, WorkflowRuntime,
@@ -21,9 +22,11 @@ use tokio::{net::TcpListener, sync::Semaphore, task::JoinSet};
 use crate::{
     Namespace, Registry, Workflow,
     cron::{CronJob, compile_jobs},
+    queue::{QueueConsumer, compile_consumers},
 };
 
 const MAX_CRON_RUNS: usize = 16;
+const MAX_QUEUE_RUNS: usize = 16;
 
 /// The deployed workflows and their precompiled trigger handlers.
 pub struct Service {
@@ -32,7 +35,10 @@ pub struct Service {
     components: HashMap<PathBuf, HttpComponent>,
     cron_jobs: Vec<Arc<CronJob>>,
     cron_capacity: Semaphore,
+    queue_consumers: Vec<Arc<QueueConsumer>>,
+    queue_capacity: Semaphore,
     kv: Option<Store>,
+    queue: Option<QueueStore>,
 }
 
 impl Service {
@@ -54,20 +60,51 @@ impl Service {
                 }
             }
             let cron_jobs = compile_jobs(&registry, &runtime)?;
-            let kv_enabled = registry
+            let deployments = registry
                 .http_workflows()
-                .any(|workflow| workflow.kv_enabled)
-                || cron_jobs.iter().any(|job| job.workflow.kv_enabled);
-            let kv = if kv_enabled {
+                .chain(
+                    registry
+                        .cron_workflows()
+                        .iter()
+                        .map(|entry| &entry.workflow),
+                )
+                .chain(
+                    registry
+                        .queue_workflows()
+                        .iter()
+                        .map(|entry| &entry.workflow),
+                );
+            let (kv_enabled, queue_enabled) = deployments.fold(
+                (false, !registry.queue_workflows().is_empty()),
+                |(kv, queue), workflow| {
+                    (kv || workflow.kv_enabled, queue || workflow.queue_enabled)
+                },
+            );
+            let resources_path = if kv_enabled || queue_enabled {
                 let master_path = database_path.canonicalize()?;
                 let resources_path = master_path.with_file_name("resources.sqlite");
                 ensure!(
                     resources_path != master_path,
                     "The master and service database paths must differ"
                 );
-                Some(Store::open(resources_path).context("Could not initialize workflow KV")?)
+                Some(resources_path)
             } else {
                 None
+            };
+            let kv = resources_path
+                .as_ref()
+                .filter(|_| kv_enabled)
+                .map(|path| Store::open(path.clone()))
+                .transpose()
+                .context("Could not initialize workflow KV")?;
+            let queue = resources_path
+                .filter(|_| queue_enabled)
+                .map(QueueStore::open)
+                .transpose()
+                .context("Could not initialize workflow queues")?;
+            let queue_consumers = match &queue {
+                Some(store) => compile_consumers(&registry, &runtime, store)?,
+                None => Vec::new(),
             };
             Ok(Self {
                 registry,
@@ -75,7 +112,10 @@ impl Service {
                 components,
                 cron_jobs,
                 cron_capacity: Semaphore::new(MAX_CRON_RUNS),
+                queue_consumers,
+                queue_capacity: Semaphore::new(MAX_QUEUE_RUNS),
                 kv,
+                queue,
             })
         })
         .await
@@ -88,15 +128,27 @@ impl Service {
         shutdown: impl Future<Output = ()>,
     ) -> io::Result<()> {
         let state = Arc::new(self);
-        let mut schedules = JoinSet::new();
+        let mut background = JoinSet::new();
         for job in &state.cron_jobs {
             let job = Arc::clone(job);
             let state = Arc::clone(&state);
-            schedules.spawn(async move {
+            background.spawn(async move {
                 // The namespace was checked when loading this registry snapshot.
                 if let Some(namespace) = state.registry.namespace(&job.workflow.namespace_id) {
                     let config = state.execution_config(&job.workflow, namespace);
                     job.run(&state.runtime, config, &state.cron_capacity).await;
+                }
+            });
+        }
+        for consumer in &state.queue_consumers {
+            let consumer = Arc::clone(consumer);
+            let state = Arc::clone(&state);
+            background.spawn(async move {
+                if let Some(namespace) = state.registry.namespace(&consumer.workflow.namespace_id) {
+                    let config = state.execution_config(&consumer.workflow, namespace);
+                    consumer
+                        .run(&state.runtime, config, &state.queue_capacity)
+                        .await;
                 }
             });
         }
@@ -109,7 +161,7 @@ impl Service {
             shutdown,
         )
         .await;
-        schedules.shutdown().await;
+        background.shutdown().await;
         result
     }
 
@@ -174,6 +226,11 @@ impl Service {
                 .as_ref()
                 .filter(|_| workflow.kv_enabled)
                 .map(|store| store.keyspace(&namespace.id, &workflow.workflow_id)),
+            queue: self
+                .queue
+                .as_ref()
+                .filter(|_| workflow.queue_enabled)
+                .map(|store| store.namespace(&namespace.id)),
         }
     }
 }

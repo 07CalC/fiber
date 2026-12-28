@@ -6,7 +6,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags};
 
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 /// A deployed namespace identified by a stable ID and a display name.
 pub struct Namespace {
@@ -32,11 +32,17 @@ pub struct Workflow {
     pub database_path: PathBuf,
     pub sqlite_enabled: bool,
     pub kv_enabled: bool,
+    pub queue_enabled: bool,
 }
 
 pub(crate) struct CronWorkflow {
     pub workflow: Workflow,
     pub expression: String,
+}
+
+pub(crate) struct QueueWorkflow {
+    pub workflow: Workflow,
+    pub key: String,
 }
 
 /// A route and its workflow's namespace and environment.
@@ -46,10 +52,11 @@ pub struct ResolvedHttpWorkflow<'a> {
     pub environment: &'a [(String, String)],
 }
 
-/// An in-memory snapshot of deployed HTTP and cron workflows.
+/// An in-memory snapshot of deployed workflows.
 pub struct Registry {
     routes: HashMap<String, Workflow>,
     cron: Vec<CronWorkflow>,
+    queue: Vec<QueueWorkflow>,
     namespaces: HashMap<String, Namespace>,
 }
 
@@ -82,6 +89,10 @@ impl Registry {
         &self.cron
     }
 
+    pub(crate) fn queue_workflows(&self) -> &[QueueWorkflow] {
+        &self.queue
+    }
+
     /// Resolve the exact URI path. The caller passes the path without a query.
     pub fn resolve(&self, path: &str) -> Option<ResolvedHttpWorkflow<'_>> {
         let workflow = self.routes.get(path)?;
@@ -106,17 +117,19 @@ impl Registry {
         let namespaces = Self::read_namespaces(&snapshot)?;
         let mut routes = HashMap::new();
         let mut cron = Vec::new();
+        let mut queue = Vec::new();
         {
             let mut statement = snapshot.prepare(
                 "SELECT route_path, namespace_id, workflow_id, revision, component_path,
                         working_directory, database_path, sqlite_enabled, kv_enabled,
-                        cron_expression
+                        cron_expression, queue_key, queue_enabled
                  FROM workflows",
             )?;
             let rows = statement.query_map([], |row| {
                 Ok((
                     row.get::<_, Option<String>>(0)?,
                     row.get::<_, Option<String>>(9)?,
+                    row.get::<_, Option<String>>(10)?,
                     Workflow {
                         namespace_id: row.get(1)?,
                         workflow_id: row.get(2)?,
@@ -126,25 +139,27 @@ impl Registry {
                         database_path: row.get::<_, String>(6)?.into(),
                         sqlite_enabled: row.get(7)?,
                         kv_enabled: row.get(8)?,
+                        queue_enabled: row.get(11)?,
                     },
                 ))
             })?;
             for row in rows {
-                let (path, expression, workflow) = row?;
+                let (path, expression, key, workflow) = row?;
                 ensure!(
                     namespaces.contains_key(&workflow.namespace_id),
                     "Workflow '{}/{}' references an unknown namespace",
                     workflow.namespace_id,
                     workflow.workflow_id,
                 );
-                match (path, expression) {
-                    (Some(path), None) => {
+                match (path, expression, key) {
+                    (Some(path), None, None) => {
                         routes.insert(path, workflow);
                     }
-                    (None, Some(expression)) => cron.push(CronWorkflow {
+                    (None, Some(expression), None) => cron.push(CronWorkflow {
                         workflow,
                         expression,
                     }),
+                    (None, None, Some(key)) => queue.push(QueueWorkflow { workflow, key }),
                     _ => anyhow::bail!(
                         "Workflow '{}/{}' must declare exactly one trigger",
                         workflow.namespace_id,
@@ -158,6 +173,7 @@ impl Registry {
         Ok(Self {
             routes,
             cron,
+            queue,
             namespaces,
         })
     }

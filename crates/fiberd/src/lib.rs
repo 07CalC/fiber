@@ -1,6 +1,7 @@
 //! Deployed state for the Fiber daemon.
 
 mod cron;
+mod queue;
 mod registry;
 mod server;
 

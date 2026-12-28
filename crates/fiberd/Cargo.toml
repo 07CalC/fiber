@@ -9,6 +9,7 @@ bytes.workspace = true
 fiber-cron.workspace = true
 fiber-http.workspace = true
 fiber-kv.workspace = true
+fiber-queue.workspace = true
 fiber-runtime.workspace = true
 fiber-sqlite.workspace = true
 http.workspace = true

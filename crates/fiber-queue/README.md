@@ -11,3 +11,7 @@ available again after the lease expires, even after a daemon restart. Only
 the current, unexpired attempt can renew or acknowledge a delivery.
 Acknowledging deletes the queued job; acknowledgement does not depend on the
 workflow's return status.
+
+See the [guest bindings](../../wit/fiber-queue/workflow.wit) and the
+[`fiberd` queue demo](../fiberd/README.md#try-a-queue-workflow) for the producer
+and consumer entry points.

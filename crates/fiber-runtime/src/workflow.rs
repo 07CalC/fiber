@@ -1,6 +1,7 @@
 use std::{io, path::Path};
 
 use fiber_kv::Keyspace;
+use fiber_queue::NamespaceQueue;
 use fiber_sqlite::Database;
 use wasmtime::{Engine, Store, component};
 
@@ -8,7 +9,7 @@ use crate::{
     ExecutionConfig, RuntimeError, RuntimeErrorStage,
     backend::{
         ComponentRunState, EpochTicker, build_engine, build_store, link_workflow_kv,
-        link_workflow_sqlite,
+        link_workflow_queue, link_workflow_sqlite,
     },
 };
 
@@ -18,6 +19,7 @@ pub struct WorkflowExecutionConfig {
     pub wasi: ExecutionConfig,
     pub database: Option<Database>,
     pub kv: Option<Keyspace>,
+    pub queue: Option<NamespaceQueue>,
 }
 
 impl From<ExecutionConfig> for WorkflowExecutionConfig {
@@ -26,6 +28,7 @@ impl From<ExecutionConfig> for WorkflowExecutionConfig {
             wasi,
             database: None,
             kv: None,
+            queue: None,
         }
     }
 }
@@ -46,6 +49,7 @@ impl WorkflowRuntime {
         wasmtime_wasi_http::p2::add_only_http_to_linker_async(&mut linker).map_err(initialize)?;
         link_workflow_sqlite(&mut linker).map_err(initialize)?;
         link_workflow_kv(&mut linker).map_err(initialize)?;
+        link_workflow_queue(&mut linker).map_err(initialize)?;
         let epoch_ticker = EpochTicker::start(engine.clone())
             .map_err(|error| RuntimeError::new(RuntimeErrorStage::Initialize, error))?;
         Ok(Self {
@@ -86,6 +90,7 @@ impl WorkflowRuntime {
             .map_err(|error| RuntimeError::from_backend(RuntimeErrorStage::Configure, error))?;
         store.data_mut().database = config.database;
         store.data_mut().kv = config.kv;
+        store.data_mut().queue = config.queue;
         // Yield so Tokio can run other handlers and cancel this one on timeout.
         store.set_epoch_deadline(1);
         store.epoch_deadline_async_yield_and_update(1);

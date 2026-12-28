@@ -205,6 +205,84 @@ async fn cron_invokes_a_real_guest_while_http_is_served() {
     server.stop().await;
 }
 
+#[tokio::test]
+async fn queued_http_jobs_survive_restart_and_are_acknowledged_by_the_namespace_guest() {
+    let dir = TempDir::new("fiberd_queue_workflow").unwrap();
+    let master = dir.path().join("master.sqlite");
+    let connection = seed_deployments(&master, "examples/queue_producer.wasm");
+    connection
+        .execute_batch(
+            "UPDATE workflows SET queue_enabled = 1;
+             INSERT INTO workflows (
+                 namespace_id, workflow_id, revision, route_path,
+                 component_path, working_directory, database_path
+             )
+             SELECT 'empty', workflow_id, revision, '/disabled',
+                    component_path, working_directory, database_path
+             FROM workflows WHERE route_path = '/alpha';",
+        )
+        .unwrap();
+
+    let server = TestServer::start(&master).await;
+    let (status, alpha_id) = request(server.address, "POST", "/alpha", "Alpha report").await;
+    assert_eq!(status, 202);
+    let (status, beta_id) = request(server.address, "POST", "/beta", "Beta report").await;
+    assert_eq!(status, 202);
+    assert_eq!(
+        request(server.address, "POST", "/disabled", "no access").await,
+        (403, "Queue not enabled\n".into()),
+    );
+    server.stop().await;
+
+    let workspace = dir.path().join("receiver");
+    fs::create_dir(&workspace).unwrap();
+    connection
+        .execute(
+            "INSERT INTO workflows (
+                 namespace_id, workflow_id, revision, queue_key,
+                 component_path, working_directory, database_path
+             ) VALUES ('alpha', 'worker', 'v1', 'reports', ?1, ?2, ?3)",
+            params![
+                guest_path("examples/queue_workflow.wasm").to_str().unwrap(),
+                workspace.to_str().unwrap(),
+                dir.path().join("receiver.sqlite").to_str().unwrap(),
+            ],
+        )
+        .unwrap();
+
+    let server = TestServer::start(&master).await;
+    let resources = Connection::open(dir.path().join("resources.sqlite")).unwrap();
+    let output = workspace.join(format!("{}.txt", alpha_id.trim()));
+    timeout(Duration::from_secs(8), async {
+        loop {
+            let pending: bool = resources
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM queue_jobs WHERE id = ?1)",
+                    [alpha_id.trim()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            if !pending {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(fs::read_to_string(output).unwrap(), "Alpha report");
+    assert!(!workspace.join(format!("{}.txt", beta_id.trim())).exists());
+    let beta_attempt: i64 = resources
+        .query_row(
+            "SELECT attempt FROM queue_jobs WHERE namespace_id = 'beta' AND id = ?1",
+            [beta_id.trim()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(beta_attempt, 0);
+    server.stop().await;
+}
+
 struct TestServer {
     address: SocketAddr,
     stop: oneshot::Sender<()>,
@@ -242,6 +320,7 @@ fn seed_deployments(master: &Path, component: &str) -> Connection {
         include_str!("../migrations/0003_workflow_sqlite.sql"),
         include_str!("../migrations/0004_workflow_kv.sql"),
         include_str!("../migrations/0005_cron_workflows.sql"),
+        include_str!("../migrations/0006_queue_workflows.sql"),
         include_str!("fixtures/deployed_http.sql"),
     ] {
         connection.execute_batch(sql).unwrap();
