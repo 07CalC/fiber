@@ -31,6 +31,7 @@ pub struct NetworkConfig {
 #[derive(Debug, Clone, Default)]
 pub struct StdioConfig {
     pub stdin: StdinConfig,
+    pub output: Option<fiber_log::Output>,
 }
 
 #[derive(Debug, Clone, Default)]

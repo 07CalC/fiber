@@ -1,15 +1,22 @@
-use std::{env, net::SocketAddr};
+use std::{
+    env, io,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 
 use anyhow::{Context, Result, ensure};
+use fiber_log::Logger;
 use fiberd::Service;
+use serde_json::json;
 use tokio::net::TcpListener;
 
 const USAGE: &str = "Usage: fiberd <master.sqlite> [listen-address]";
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> Result<ExitCode> {
     let mut arguments = env::args_os().skip(1);
-    let database = arguments.next().context(USAGE)?;
+    let database = PathBuf::from(arguments.next().context(USAGE)?);
     let address: SocketAddr = arguments
         .next()
         .map(|address| {
@@ -23,17 +30,59 @@ async fn main() -> Result<()> {
         .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 3000)));
     ensure!(arguments.next().is_none(), "{USAGE}");
 
-    let service = Service::load(database).await?;
+    let directory = database
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .join("logs");
+    let logger = Logger::files(&directory)
+        .with_context(|| format!("Could not open logs in '{}'", directory.display()))?;
+    let result = run(&database, address, &logger).await;
+    let exit = match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            logger
+                .service("daemon_failed", json!({"error": format!("{error:#}")}))
+                .await;
+            ExitCode::FAILURE
+        }
+    };
+    logger.flush().await?;
+    Ok(exit)
+}
+
+async fn run(database: &Path, address: SocketAddr, logger: &Logger) -> Result<()> {
+    let service = Service::load_with_logger(database, logger.clone()).await?;
     let listener = TcpListener::bind(address)
         .await
         .with_context(|| format!("Could not listen on {address}"))?;
-    eprintln!("fiberd listening on http://{}", listener.local_addr()?);
     service
         .serve(listener, async {
-            if let Err(error) = tokio::signal::ctrl_c().await {
-                eprintln!("Could not listen for shutdown: {error}");
+            if let Err(error) = shutdown_signal().await {
+                logger
+                    .service(
+                        "shutdown_signal_failed",
+                        json!({"error": error.to_string()}),
+                    )
+                    .await;
             }
         })
         .await?;
     Ok(())
+}
+
+#[cfg(unix)]
+async fn shutdown_signal() -> io::Result<()> {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let mut terminate = signal(SignalKind::terminate())?;
+    tokio::select! {
+        result = tokio::signal::ctrl_c() => result,
+        _ = terminate.recv() => Ok(()),
+    }
+}
+
+#[cfg(not(unix))]
+async fn shutdown_signal() -> io::Result<()> {
+    tokio::signal::ctrl_c().await
 }

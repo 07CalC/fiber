@@ -4,6 +4,11 @@
 process. It listens on `127.0.0.1:3000` by default; override the address with
 `--listen 127.0.0.1:8080`. Press Ctrl-C to stop it.
 
+Service diagnostics, invocation context, guest stdout and stderr, and outcomes
+stream to the console. The startup URL is printed on stdout; logs are sent to
+stderr. See [`fiber-log`](../fiber-log/README.md) for the fields and output
+limits.
+
 ## Try it with curl
 
 From the repository root:

@@ -39,3 +39,7 @@ crate-type = ["cdylib"]
 [[example]]
 name = "event_workflow"
 crate-type = ["cdylib"]
+
+[[example]]
+name = "http_logging"
+crate-type = ["cdylib"]

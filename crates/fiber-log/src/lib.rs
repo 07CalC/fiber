@@ -1,5 +1,244 @@
-//! Experimental binary log storage. The format is still private.
+//! Structured service and invocation logs with console and file sinks.
 
-mod format;
 mod record;
-mod writer;
+mod sink;
+
+use std::{
+    io,
+    path::Path,
+    sync::{Arc, Mutex},
+    thread,
+    time::Instant,
+};
+
+use serde_json::{Value, json};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
+
+pub use record::{Context, Stream, Trigger};
+use record::{Entry, Run};
+use sink::Sink;
+
+const QUEUE_CAPACITY: usize = 512;
+const OUTPUT_BYTES: usize = 64 * 1024;
+const OUTPUT_RECORDS: usize = 256;
+const CHUNK_BYTES: usize = 4096;
+
+/// One bounded log writer, shared by the daemon and all its invocations.
+#[derive(Clone)]
+pub struct Logger {
+    sender: mpsc::Sender<Command>,
+    files: bool,
+    active: Arc<Semaphore>,
+}
+
+enum Command {
+    Start(Arc<Run>, Entry, Option<oneshot::Sender<io::Result<()>>>),
+    Write(Option<Arc<Run>>, Entry),
+    Finish(Arc<Run>, Entry),
+    Flush(oneshot::Sender<()>),
+}
+
+impl Logger {
+    pub fn console() -> io::Result<Self> {
+        Self::spawn(Sink::Console)
+    }
+
+    /// Open the service log and create the directory for per-invocation files.
+    pub fn files(directory: &Path) -> io::Result<Self> {
+        Self::spawn(Sink::files(directory)?)
+    }
+
+    fn spawn(mut sink: Sink) -> io::Result<Self> {
+        let files = !matches!(sink, Sink::Console);
+        let (sender, mut receiver) = mpsc::channel(QUEUE_CAPACITY);
+        thread::Builder::new()
+            .name("fiber-logs".into())
+            .spawn(move || {
+                while let Some(command) = receiver.blocking_recv() {
+                    match command {
+                        Command::Start(run, entry, ready) => {
+                            let result = sink.start(&run, &entry);
+                            if let Err(error) = &result {
+                                sink.report_failure(Some(&run), error);
+                            }
+                            if let Some(ready) = ready {
+                                let _ = ready.send(result);
+                            }
+                        }
+                        Command::Write(run, entry) => {
+                            if let Err(error) = sink.write(run.as_deref(), &entry) {
+                                sink.report_failure(run.as_deref(), &error);
+                            }
+                        }
+                        Command::Finish(run, entry) => {
+                            if let Err(error) = sink.finish(&run, &entry) {
+                                sink.report_failure(Some(&run), &error);
+                            }
+                        }
+                        Command::Flush(done) => {
+                            let _ = done.send(());
+                        }
+                    }
+                }
+            })?;
+        Ok(Self {
+            sender,
+            files,
+            active: Arc::new(Semaphore::new(QUEUE_CAPACITY / 2)),
+        })
+    }
+
+    pub async fn service(&self, event: &'static str, fields: Value) {
+        let entry = Entry::new("service", event, fields);
+        if self.sender.send(Command::Write(None, entry)).await.is_err() {
+            eprintln!("Log writer unavailable: {event}");
+        }
+    }
+
+    /// In production, the start record must reach the file before the guest runs.
+    pub async fn begin(&self, context: Context) -> io::Result<Invocation> {
+        let active = self.active.clone().acquire_owned().await.map_err(closed)?;
+        // Reserve space for completion even when the guest fills the queue.
+        let finish = self.sender.clone().reserve_owned().await.map_err(closed)?;
+        let start = self.sender.reserve().await.map_err(closed)?;
+        let run = Arc::new(Run::new(context));
+        let entry = Entry::new("runtime", "invocation_started", json!(&run.context.trigger));
+        let (ready, started) = oneshot::channel();
+        start.send(Command::Start(
+            run.clone(),
+            entry,
+            self.files.then_some(ready),
+        ));
+        let mut invocation = Invocation {
+            output: Output {
+                sender: self.sender.clone(),
+                run,
+                budget: Arc::new(Mutex::new(Budget::default())),
+            },
+            started: Instant::now(),
+            finish: Some(finish),
+            _active: active,
+        };
+        if self.files
+            && let Err(error) = started.await.map_err(closed)?
+        {
+            invocation.finish.take();
+            return Err(error);
+        }
+        Ok(invocation)
+    }
+
+    /// Wait for records already submitted to the writer, such as during shutdown.
+    pub async fn flush(&self) -> io::Result<()> {
+        let (done, drained) = oneshot::channel();
+        self.sender
+            .send(Command::Flush(done))
+            .await
+            .map_err(closed)?;
+        drained.await.map_err(closed)
+    }
+}
+
+fn closed(_: impl std::fmt::Debug) -> io::Error {
+    io::Error::new(io::ErrorKind::BrokenPipe, "log writer unavailable")
+}
+
+pub struct Invocation {
+    output: Output,
+    started: Instant,
+    finish: Option<mpsc::OwnedPermit<Command>>,
+    _active: OwnedSemaphorePermit,
+}
+
+impl Invocation {
+    pub fn output(&self) -> Output {
+        self.output.clone()
+    }
+
+    pub fn finish(mut self, outcome: Value) {
+        self.record_finish(outcome);
+    }
+
+    fn record_finish(&mut self, outcome: Value) {
+        if let Some(permit) = self.finish.take() {
+            let mut budget = self
+                .output
+                .budget
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            budget.finished = true;
+            let entry = Entry::new(
+                "runtime",
+                "invocation_finished",
+                json!({
+                    "duration_ms": self.started.elapsed().as_millis() as u64,
+                    "outcome": outcome,
+                    "dropped_guest_bytes": budget.dropped,
+                }),
+            );
+            permit.send(Command::Finish(self.output.run.clone(), entry));
+        }
+    }
+}
+
+impl Drop for Invocation {
+    fn drop(&mut self) {
+        if self.finish.is_some() {
+            self.record_finish(json!({"kind": "cancelled"}));
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct Budget {
+    bytes: usize,
+    records: usize,
+    dropped: usize,
+    finished: bool,
+}
+
+/// Nonblocking guest output scoped to exactly one invocation.
+#[derive(Clone, Debug)]
+pub struct Output {
+    sender: mpsc::Sender<Command>,
+    run: Arc<Run>,
+    budget: Arc<Mutex<Budget>>,
+}
+
+impl Output {
+    pub fn write(&self, stream: Stream, bytes: &[u8]) {
+        let mut budget = self
+            .budget
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if budget.finished {
+            return;
+        }
+        let mut remaining = bytes;
+        while !remaining.is_empty()
+            && budget.records < OUTPUT_RECORDS
+            && budget.bytes < OUTPUT_BYTES
+        {
+            let len = remaining
+                .len()
+                .min(CHUNK_BYTES)
+                .min(OUTPUT_BYTES - budget.bytes);
+            let Ok(permit) = self.sender.try_reserve() else {
+                break;
+            };
+            budget.records += 1;
+            budget.bytes += len;
+            let chunk = &remaining[..len];
+            let fields = match std::str::from_utf8(chunk) {
+                Ok(text) => json!({"text": text}),
+                Err(_) => json!({"bytes": chunk}),
+            };
+            permit.send(Command::Write(
+                Some(self.run.clone()),
+                Entry::new(stream.source(), "guest_output", fields),
+            ));
+            remaining = &remaining[len..];
+        }
+        budget.dropped = budget.dropped.saturating_add(remaining.len());
+    }
+}

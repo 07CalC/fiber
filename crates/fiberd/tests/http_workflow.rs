@@ -5,8 +5,10 @@ use std::{
     time::Duration,
 };
 
+use fiber_log::Logger;
 use fiberd::HttpService;
 use rusqlite::{Connection, params};
+use serde_json::Value;
 use tempdir::TempDir;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -14,6 +16,95 @@ use tokio::{
     sync::oneshot,
     time::timeout,
 };
+
+#[tokio::test]
+async fn saves_http_context_guest_output_and_outcomes_in_separate_files() {
+    let dir = TempDir::new("fiberd_invocation_logs").unwrap();
+    let master = dir.path().join("master.sqlite");
+    let connection = seed_deployments(&master, "examples/http_logging.wasm");
+    for (id, path) in [
+        ("trap", "/trap"),
+        ("timeout", "/timeout"),
+        ("noisy", "/noisy"),
+    ] {
+        connection.execute(
+            "INSERT INTO workflows (namespace_id, workflow_id, revision, route_path, component_path, working_directory, database_path)
+             SELECT 'alpha', ?1, revision, ?2, component_path, working_directory, database_path
+             FROM workflows WHERE route_path = '/alpha'",
+            params![id, path],
+        ).unwrap();
+    }
+    let logs = dir.path().join("logs");
+    let server = TestServer::with_file_logs(&master, &logs).await;
+    let address = server.address;
+    let (alpha, trap, slow, noisy) = tokio::join!(
+        request(address, "POST", "/alpha?secret-query", "secret-body"),
+        request(address, "GET", "/trap", ""),
+        request(address, "GET", "/timeout", ""),
+        request(address, "GET", "/noisy", ""),
+    );
+    assert_eq!((alpha.0, trap.0, slow.0, noisy.0), (200, 502, 504, 200));
+    assert_eq!(
+        request(address, "GET", "/unknown?secret-query", "").await.0,
+        404
+    );
+    let invocation_dir = logs.join("invocations");
+    let saved = logs.join("saved");
+    fs::rename(&invocation_dir, &saved).unwrap();
+    assert_eq!(request(address, "GET", "/alpha", "").await.0, 503);
+    fs::rename(saved, invocation_dir).unwrap();
+    server.stop().await;
+
+    let runs = invocation_logs(&logs);
+    assert_eq!(runs.len(), 4);
+    for (path, status, outcome) in [
+        ("/alpha", 200, "response"),
+        ("/trap", 502, "runtime_error"),
+        ("/timeout", 504, "timed_out"),
+        ("/noisy", 200, "response"),
+    ] {
+        let run = runs
+            .iter()
+            .find(|run| run[0]["fields"]["path"] == path)
+            .unwrap();
+        let start = run.first().unwrap();
+        let finish = run.last().unwrap();
+        assert_eq!(start["event"], "invocation_started");
+        assert_eq!(start["trigger"], "http");
+        assert_eq!(start["namespace"], "alpha");
+        assert_eq!(start["fields"]["route"], path);
+        assert_eq!(finish["event"], "invocation_finished");
+        assert_eq!(finish["fields"]["outcome"]["http_status"], status);
+        assert_eq!(finish["fields"]["outcome"]["kind"], outcome);
+        assert!(
+            run.iter()
+                .all(|entry| entry["invocation_id"] == start["invocation_id"])
+        );
+        for (source, message) in [
+            ("guest_stdout", format!("handling {path}")),
+            ("guest_stderr", format!("diagnostic for {path}")),
+        ] {
+            let text: String = run
+                .iter()
+                .filter(|entry| entry["source"] == source)
+                .filter_map(|entry| entry["fields"]["text"].as_str())
+                .collect();
+            assert!(text.contains(&message), "{path}: missing {source}");
+        }
+        if path == "/alpha" {
+            assert_eq!(start["fields"]["method"], "POST");
+            assert_eq!(start["fields"]["body_bytes"], 11);
+        }
+        if path == "/noisy" {
+            assert!(finish["fields"]["dropped_guest_bytes"].as_u64().unwrap() > 0);
+        }
+        assert!(!serde_json::to_string(run).unwrap().contains("secret-"));
+    }
+    let service = fs::read_to_string(logs.join("service.jsonl")).unwrap();
+    assert!(service.contains("http_rejected") && service.contains("/unknown"));
+    assert!(service.contains("log_write_failed"));
+    assert!(!service.contains("secret-query"));
+}
 
 #[tokio::test]
 async fn routes_http_to_a_wasi_guest_with_namespace_environment_and_files() {
@@ -331,7 +422,8 @@ async fn durable_events_fan_out_only_in_the_publisher_namespace_and_retry_only_b
             .unwrap();
     }
 
-    let server = TestServer::start(&master).await;
+    let logs = dir.path().join("logs");
+    let server = TestServer::with_file_logs(&master, &logs).await;
     assert_eq!(
         request(server.address, "POST", "/beta", "no access").await,
         (403, "Events not enabled\n".into())
@@ -377,6 +469,22 @@ async fn durable_events_fan_out_only_in_the_publisher_namespace_and_retry_only_b
     assert_eq!(fs::read_to_string(output).unwrap(), "Daily report");
     assert!(!dir.path().join("different-namespace/reports").exists());
     server.stop().await;
+    let mut retries: Vec<_> = invocation_logs(&logs)
+        .into_iter()
+        .filter(|run| run[0]["workflow"] == "fails-before-start")
+        .map(|run| {
+            let start = &run[0];
+            assert_eq!(start["fields"]["event_id"], id);
+            assert_eq!(start["fields"]["name"], "report");
+            assert_eq!(
+                run.last().unwrap()["fields"]["outcome"]["stage"],
+                "Configure"
+            );
+            start["fields"]["attempt"].as_u64().unwrap()
+        })
+        .collect();
+    retries.sort_unstable();
+    assert_eq!(retries, [1, 2, 3]);
 }
 
 struct TestServer {
@@ -387,7 +495,15 @@ struct TestServer {
 
 impl TestServer {
     async fn start(master: &Path) -> Self {
-        let app = HttpService::load(master).await.unwrap();
+        Self::with_app(HttpService::load(master).await.unwrap()).await
+    }
+
+    async fn with_file_logs(master: &Path, logs: &Path) -> Self {
+        let logger = Logger::files(logs).unwrap();
+        Self::with_app(HttpService::load_with_logger(master, logger).await.unwrap()).await
+    }
+
+    async fn with_app(app: HttpService) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let (stop, stopped) = oneshot::channel();
@@ -405,6 +521,25 @@ impl TestServer {
         self.stop.send(()).unwrap();
         self.task.await.unwrap().unwrap();
     }
+}
+
+fn invocation_logs(logs: &Path) -> Vec<Vec<Value>> {
+    fs::read_dir(logs.join("invocations"))
+        .unwrap()
+        .map(|file| {
+            let path = file.unwrap().path();
+            let run: Vec<Value> = fs::read_to_string(&path)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            assert_eq!(
+                run[0]["invocation_id"],
+                path.file_stem().unwrap().to_str().unwrap()
+            );
+            run
+        })
+        .collect()
 }
 
 fn seed_deployments(master: &Path, component: &str) -> Connection {

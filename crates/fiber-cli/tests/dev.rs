@@ -21,7 +21,11 @@ async fn dev_serves_the_project_and_keeps_state_when_the_manifest_changes() {
     let project = TempDir::new("fiber_dev").unwrap();
     let dir = project.path();
     fs::write(dir.join("fiber.toml"), MANIFEST).unwrap();
-    fs::copy(guest_component(), dir.join("kv_workflow.wasm")).unwrap();
+    fs::copy(
+        guest_component("kv_workflow.wasm"),
+        dir.join("kv_workflow.wasm"),
+    )
+    .unwrap();
 
     let (mut service, address) = start(dir).await;
     assert_eq!(
@@ -56,6 +60,50 @@ async fn dev_serves_the_project_and_keeps_state_when_the_manifest_changes() {
 }
 
 #[tokio::test]
+async fn dev_logs_guest_output_and_request_context_to_the_console() {
+    let project = TempDir::new("fiber_dev_logs").unwrap();
+    let dir = project.path();
+    fs::write(
+        dir.join("fiber.toml"),
+        MANIFEST.replace("kv_workflow.wasm", "http_logging.wasm"),
+    )
+    .unwrap();
+    fs::copy(
+        guest_component("http_logging.wasm"),
+        dir.join("http_logging.wasm"),
+    )
+    .unwrap();
+    let mut command = dev_command(dir);
+    command.stderr(Stdio::piped());
+    let (mut child, address) = start_command(command).await;
+    assert_eq!(
+        request(address, "POST", "/message?secret-query", "secret-body")
+            .await
+            .0,
+        200
+    );
+    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+    let log = timeout(Duration::from_secs(5), async {
+        let mut log = String::new();
+        while let Some(line) = lines.next_line().await.unwrap() {
+            log.push_str(&line);
+            if line.contains("invocation_finished") {
+                break;
+            }
+        }
+        log
+    })
+    .await
+    .unwrap();
+    assert!(log.contains("invocation_started") && log.contains("\"path\":\"/message\""));
+    assert!(log.contains("guest_stdout") && log.contains("handling"));
+    assert!(log.contains("guest_stderr") && log.contains("diagnostic"));
+    assert!(log.contains("invocation_finished") && log.contains("\"http_status\":200"));
+    assert!(!log.contains("secret-"));
+    assert!(!dir.join(".fiber/service/logs").exists());
+}
+
+#[tokio::test]
 async fn dev_reports_a_missing_component_before_provisioning_state() {
     let project = TempDir::new("fiber_dev_missing_component").unwrap();
     fs::write(project.path().join("fiber.toml"), MANIFEST).unwrap();
@@ -78,7 +126,11 @@ fn dev_command(project: &Path) -> Command {
 }
 
 async fn start(project: &Path) -> (Child, SocketAddr) {
-    let mut child = dev_command(project).stdout(Stdio::piped()).spawn().unwrap();
+    start_command(dev_command(project)).await
+}
+
+async fn start_command(mut command: Command) -> (Child, SocketAddr) {
+    let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
     let mut stdout = BufReader::new(child.stdout.as_mut().unwrap());
     let mut line = String::new();
     timeout(Duration::from_secs(15), stdout.read_line(&mut line))
@@ -112,12 +164,13 @@ async fn request(address: SocketAddr, method: &str, path: &str, body: &str) -> (
     .expect("timed out waiting for the workflow response")
 }
 
-fn guest_component() -> PathBuf {
+fn guest_component(name: &str) -> PathBuf {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let target = std::env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into());
     let guest = workspace
         .join(target)
-        .join("wasm32-wasip2/release/examples/kv_workflow.wasm");
+        .join("wasm32-wasip2/release/examples")
+        .join(name);
     assert!(
         guest.exists(),
         "Build the WASI guests first with `make guests`"

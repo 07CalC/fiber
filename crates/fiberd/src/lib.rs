@@ -2,6 +2,7 @@
 
 mod cron;
 mod events;
+mod logging;
 mod migrations;
 mod queue;
 mod registry;

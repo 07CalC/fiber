@@ -34,6 +34,18 @@ database. The registry loader does not run migrations.
 For local development, [`fiber dev`](../fiber-cli/README.md) sets up and
 migrates a project-local database and starts the service for you.
 
+## Production logs
+
+`fiberd` writes service diagnostics to `logs/service.jsonl` beside the master
+database, including the bound listen address. It writes each HTTP, cron, queue,
+and event run to `logs/invocations/<invocation-id>.jsonl`. Each file contains
+the trigger context, captured guest stdout and stderr, and the outcome. The
+daemon opens the invocation log before running the guest.
+
+To follow service logs in the demos below, run `tail -f "$demo/logs/service.jsonl"`.
+The daemon drains pending log records on Ctrl-C or Unix SIGTERM.
+See [`fiber-log`](../fiber-log/README.md) for fields and output limits.
+
 ## Run the HTTP prototype
 
 From the workspace root, build the guest and seed a temporary deployment with

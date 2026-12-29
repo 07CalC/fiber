@@ -4,9 +4,11 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+async-trait = "0.1"
 bytes.workspace = true
 fiber-events.workspace = true
 fiber-kv.workspace = true
+fiber-log.workspace = true
 fiber-queue.workspace = true
 fiber-sqlite.workspace = true
 http.workspace = true

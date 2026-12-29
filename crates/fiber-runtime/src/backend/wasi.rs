@@ -3,6 +3,8 @@ use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder, p2::pipe::MemoryInputPipe}
 
 use crate::config::{ExecutionConfig, MountPermission, StdinConfig};
 
+mod output;
+
 pub(super) fn build_wasi_context(config: ExecutionConfig) -> wasmtime::Result<WasiCtx> {
     let mut builder = WasiCtxBuilder::new();
     builder.args(&config.args).envs(&config.envs);
@@ -36,6 +38,13 @@ pub(super) fn build_wasi_context(config: ExecutionConfig) -> wasmtime::Result<Wa
         StdinConfig::Bytes(bytes) => {
             builder.stdin(MemoryInputPipe::new(bytes));
         }
+    }
+    if let Some(output) = config.stdio.output {
+        builder.stdout(output::GuestOutput::new(
+            output.clone(),
+            fiber_log::Stream::Stdout,
+        ));
+        builder.stderr(output::GuestOutput::new(output, fiber_log::Stream::Stderr));
     }
 
     Ok(builder.build())

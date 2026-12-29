@@ -19,4 +19,4 @@ to start a local workflow with `fiber dev` and send requests with `curl`.
 | [`fiberd`](crates/fiberd/README.md) | Serve deployed workflows from a master database. |
 | [`fiber-guest`](crates/fiber-guest/README.md) | Build example components that exercise WASI capabilities. |
 | [`fiber-core`](crates/fiber-core/README.md) | See the workflow data model and what it currently represents. |
-| [`fiber-log`](crates/fiber-log/README.md) | See the experimental binary log storage. |
+| [`fiber-log`](crates/fiber-log/README.md) | See how service and per-invocation logs are recorded. |

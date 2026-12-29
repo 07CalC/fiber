@@ -5,11 +5,13 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use fiber_log::{Logger, Trigger};
 use fiber_queue::{Store, Subscription};
 use fiber_runtime::{QueueComponent, WorkflowExecutionConfig, WorkflowRuntime};
+use serde_json::json;
 use tokio::sync::Semaphore;
 
-use crate::{Registry, Workflow};
+use crate::{Registry, Workflow, logging};
 
 const LEASE: Duration = Duration::from_secs(30);
 const IDLE_DELAY: Duration = Duration::from_millis(100);
@@ -18,6 +20,7 @@ const ERROR_DELAY: Duration = Duration::from_secs(1);
 pub(crate) struct QueueConsumer {
     pub(crate) workflow: Workflow,
     subscription: Subscription,
+    key: String,
     component: Arc<QueueComponent>,
 }
 
@@ -56,6 +59,7 @@ pub(crate) fn compile_consumers(
             Ok(Arc::new(QueueConsumer {
                 workflow: workflow.clone(),
                 subscription,
+                key: queued.key.clone(),
                 component,
             }))
         })
@@ -68,6 +72,7 @@ impl QueueConsumer {
         runtime: &WorkflowRuntime,
         mut config: WorkflowExecutionConfig,
         capacity: &Semaphore,
+        logger: &Logger,
     ) {
         // A long-lived handler can extend the 30-second lease as it works.
         config.wasi.limits.timeout = Some(120_000);
@@ -84,31 +89,37 @@ impl QueueConsumer {
                 }
                 Err(error) => {
                     drop(permit);
-                    eprintln!(
-                        "Queue claim for '{}/{}' failed: {error}",
-                        self.workflow.namespace_id, self.workflow.workflow_id,
-                    );
+                    logger
+                        .service(
+                            "queue_claim_failed",
+                            json!({
+                                "namespace": self.workflow.namespace_id,
+                                "workflow": self.workflow.workflow_id,
+                                "key": self.key,
+                                "error": error.to_string(),
+                            }),
+                        )
+                        .await;
                     tokio::time::sleep(ERROR_DELAY).await;
                     continue;
                 }
             };
 
-            match runtime
-                .execute_queue(&self.component, config.clone(), delivery)
-                .await
-            {
-                Ok(status) if status.is_success() => {}
-                Ok(_) => eprintln!(
-                    "Queue workflow '{}/{}' did not succeed",
-                    self.workflow.namespace_id, self.workflow.workflow_id,
-                ),
-                Err(error) => eprintln!(
-                    "Queue workflow '{}/{}' failed at {:?}",
-                    self.workflow.namespace_id,
-                    self.workflow.workflow_id,
-                    error.stage(),
-                ),
-            }
+            let trigger = Trigger::Queue {
+                key: self.key.clone(),
+                job_id: delivery.id().to_owned(),
+                attempt: delivery.attempt(),
+                payload_bytes: delivery.payload().len(),
+            };
+            let Ok(invocation) = logging::begin(logger, &self.workflow, trigger).await else {
+                continue;
+            };
+            let mut config = config.clone();
+            config.wasi.stdio.output = Some(invocation.output());
+            let result = runtime
+                .execute_queue(&self.component, config, delivery)
+                .await;
+            invocation.finish(logging::outcome(result));
         }
     }
 }

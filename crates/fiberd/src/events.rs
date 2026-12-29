@@ -6,10 +6,12 @@ use std::{
 
 use anyhow::{Context, Result};
 use fiber_events::{Delivery, Error, Publisher, Store, Subscription};
+use fiber_log::{Logger, Trigger};
 use fiber_runtime::{EventComponent, WorkflowExecutionConfig, WorkflowRuntime};
+use serde_json::json;
 use tokio::sync::{Semaphore, oneshot};
 
-use crate::{Registry, Workflow};
+use crate::{Registry, Workflow, logging};
 
 const IDLE_DELAY: Duration = Duration::from_millis(100);
 const ERROR_DELAY: Duration = Duration::from_secs(1);
@@ -91,6 +93,7 @@ impl EventSubscriber {
         runtime: &WorkflowRuntime,
         mut config: WorkflowExecutionConfig,
         capacity: &Semaphore,
+        logger: &Logger,
     ) {
         config.wasi.limits.timeout = Some(5_000);
         loop {
@@ -106,43 +109,57 @@ impl EventSubscriber {
                 }
                 Err(error) => {
                     drop(permit);
-                    eprintln!(
-                        "Event claim for '{}/{}' failed: {error}",
-                        self.workflow.namespace_id, self.workflow.workflow_id
-                    );
+                    logger
+                        .service(
+                            "event_claim_failed",
+                            json!({
+                                "namespace": self.workflow.namespace_id,
+                                "workflow": self.workflow.workflow_id,
+                                "error": error.to_string(),
+                            }),
+                        )
+                        .await;
                     tokio::time::sleep(ERROR_DELAY).await;
                     continue;
                 }
             };
+            let event = delivery.event();
+            let trigger = Trigger::Event {
+                name: event.name().to_owned(),
+                event_id: event.id().to_owned(),
+                attempt: delivery.attempt(),
+                published_at_unix_ms: event.published_at_ms(),
+                payload_bytes: event.payload().len(),
+            };
+            let Ok(invocation) = logging::begin(logger, &self.workflow, trigger).await else {
+                if let Err(error) = delivery.retry_start().await {
+                    logger
+                        .service(
+                            "event_retry_failed",
+                            json!({
+                                "namespace": self.workflow.namespace_id,
+                                "workflow": self.workflow.workflow_id,
+                                "event_id": event.id(),
+                                "attempt": delivery.attempt(),
+                                "error": error.to_string(),
+                            }),
+                        )
+                        .await;
+                }
+                continue;
+            };
+            let mut config = config.clone();
+            config.wasi.stdio.output = Some(invocation.output());
             let (send, entered) = oneshot::channel();
             let (outcome, delivery_result) = tokio::join!(
-                runtime.execute_event(
-                    &self.component,
-                    config.clone(),
-                    delivery.event().clone(),
-                    send
-                ),
+                runtime.execute_event(&self.component, config, event.clone(), send),
                 settle_delivery(&delivery, entered),
             );
+            let mut outcome = logging::outcome(outcome);
             if let Err(error) = delivery_result {
-                eprintln!(
-                    "Event delivery for '{}/{}' could not be recorded: {error}",
-                    self.workflow.namespace_id, self.workflow.workflow_id
-                );
+                outcome["delivery_error"] = json!(error.to_string());
             }
-            match outcome {
-                Ok(status) if status.is_success() => {}
-                Ok(_) => eprintln!(
-                    "Event workflow '{}/{}' did not succeed",
-                    self.workflow.namespace_id, self.workflow.workflow_id
-                ),
-                Err(error) => eprintln!(
-                    "Event workflow '{}/{}' failed at {:?}",
-                    self.workflow.namespace_id,
-                    self.workflow.workflow_id,
-                    error.stage()
-                ),
-            }
+            invocation.finish(outcome);
         }
     }
 }

@@ -85,7 +85,7 @@ access:
 | Filesystem | Preopen host directories at guest paths as read-only or read-write. No directories are mounted by default. |
 | Network | Host network access is disabled by default and can be enabled as a whole. |
 | Standard input | Empty by default; can inherit host stdin or read from supplied bytes. |
-| Standard output and error | Both are discarded by default. |
+| Standard output and error | Discarded by default. Set `stdio.output` to a [`fiber-log`](../fiber-log/README.md) invocation output to capture both streams. |
 | Fuel | Uses the configured Wasmtime fuel budget, or `u64::MAX` when unset. |
 | Timeout | Sets an approximate deadline in milliseconds. No practical deadline is imposed when unset. |
 | Memory | `memory_limit` caps the initial size and growth of each guest linear memory independently. A request rejected by the cap returns `MemoryExceeded`. An out-of-bounds access is reported as `Trapped`. The cap does not cover total host memory. |

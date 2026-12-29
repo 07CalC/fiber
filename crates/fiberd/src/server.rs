@@ -9,8 +9,9 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
 use fiber_events::{Publisher, Store as EventStore};
-use fiber_http::{MAX_BODY_BYTES, RequestBody, RequestBodyError, buffer_request};
+use fiber_http::{MAX_BODY_BYTES, RequestBody, RequestBodyError, RequestDeadline, buffer_request};
 use fiber_kv::Store;
+use fiber_log::{Invocation, Logger, Trigger};
 use fiber_queue::Store as QueueStore;
 use fiber_runtime::{
     ExecutionConfig, FileSystemConfig, HttpComponent, Mount, MountPermission,
@@ -18,12 +19,14 @@ use fiber_runtime::{
 };
 use fiber_sqlite::Database;
 use http::{Request, Response, StatusCode};
+use serde_json::{Value, json};
 use tokio::{net::TcpListener, sync::Semaphore, task::JoinSet};
 
 use crate::{
     Namespace, Registry, Workflow,
     cron::{CronJob, compile_jobs},
     events::{EventSubscriber, compile_subscribers, publishers},
+    logging,
     queue::{QueueConsumer, compile_consumers},
 };
 
@@ -45,10 +48,15 @@ pub struct Service {
     event_publishers: HashMap<String, Publisher>,
     kv: Option<Store>,
     queue: Option<QueueStore>,
+    logger: Logger,
 }
 
 impl Service {
     pub async fn load(database_path: impl AsRef<Path>) -> Result<Self> {
+        Self::load_with_logger(database_path, Logger::console()?).await
+    }
+
+    pub async fn load_with_logger(database_path: impl AsRef<Path>, logger: Logger) -> Result<Self> {
         let database_path = database_path.as_ref().to_owned();
         let registry = Registry::load(&database_path).await?;
         tokio::task::spawn_blocking(move || {
@@ -123,6 +131,7 @@ impl Service {
                 event_publishers,
                 kv,
                 queue,
+                logger,
             })
         })
         .await
@@ -134,6 +143,12 @@ impl Service {
         listener: TcpListener,
         shutdown: impl Future<Output = ()>,
     ) -> io::Result<()> {
+        self.logger
+            .service(
+                "listening",
+                json!({"address": listener.local_addr()?.to_string()}),
+            )
+            .await;
         let state = Arc::new(self);
         let mut background = JoinSet::new();
         for job in &state.cron_jobs {
@@ -143,7 +158,8 @@ impl Service {
                 // The namespace was checked when loading this registry snapshot.
                 if let Some(namespace) = state.registry.namespace(&job.workflow.namespace_id) {
                     let config = state.execution_config(&job.workflow, namespace);
-                    job.run(&state.runtime, config, &state.cron_capacity).await;
+                    job.run(&state.runtime, config, &state.cron_capacity, &state.logger)
+                        .await;
                 }
             });
         }
@@ -154,7 +170,7 @@ impl Service {
                 if let Some(namespace) = state.registry.namespace(&consumer.workflow.namespace_id) {
                     let config = state.execution_config(&consumer.workflow, namespace);
                     consumer
-                        .run(&state.runtime, config, &state.queue_capacity)
+                        .run(&state.runtime, config, &state.queue_capacity, &state.logger)
                         .await;
                 }
             });
@@ -167,57 +183,115 @@ impl Service {
                 {
                     let config = state.execution_config(&subscriber.workflow, namespace);
                     subscriber
-                        .run(&state.runtime, config, &state.event_capacity)
+                        .run(&state.runtime, config, &state.event_capacity, &state.logger)
                         .await;
                 }
             });
         }
-        let result = fiber_http::serve(
+        let result = fiber_http::serve_with_logger(
             listener,
-            move |request| {
+            {
                 let state = Arc::clone(&state);
-                async move { state.handle(request).await }
+                move |request| {
+                    let state = state.clone();
+                    async move { state.handle(request).await }
+                }
             },
             shutdown,
+            &state.logger,
         )
         .await;
         background.shutdown().await;
-        result
+        state
+            .logger
+            .service(
+                "service_stopped",
+                json!({"error": result.as_ref().err().map(ToString::to_string)}),
+            )
+            .await;
+        result.and(state.logger.flush().await)
     }
 
     async fn handle(&self, request: Request<RequestBody>) -> Response<Bytes> {
         let Some(route) = self.registry.resolve(request.uri().path()) else {
+            self.log_http_rejection(
+                request.method().as_str(),
+                request.uri().path(),
+                StatusCode::NOT_FOUND,
+            )
+            .await;
             return response(StatusCode::NOT_FOUND, "No workflow for this path\n");
         };
         let Some(component) = self.components.get(&route.workflow.component_path) else {
+            self.log_http_rejection(
+                request.method().as_str(),
+                request.uri().path(),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            )
+            .await;
             return response(StatusCode::INTERNAL_SERVER_ERROR, "Workflow unavailable\n");
         };
+        let method = request.method().to_string();
+        let path = request.uri().path().to_owned();
+        let deadline = request.extensions().get::<RequestDeadline>().cloned();
         let request = match buffer_request(request).await {
             Ok(request) => request,
             Err(RequestBodyError::TooLarge) => {
+                self.log_http_rejection(&method, &path, StatusCode::PAYLOAD_TOO_LARGE)
+                    .await;
                 return response(StatusCode::PAYLOAD_TOO_LARGE, "Request body too large\n");
             }
             Err(RequestBodyError::Invalid) => {
+                self.log_http_rejection(&method, &path, StatusCode::BAD_REQUEST)
+                    .await;
                 return response(StatusCode::BAD_REQUEST, "Invalid request body\n");
             }
         };
-        let config = self.execution_config(route.workflow, route.namespace);
+        let trigger = Trigger::Http {
+            method,
+            route: path.clone(),
+            path,
+            body_bytes: request.body().len(),
+        };
+        let Ok(invocation) = logging::begin(&self.logger, route.workflow, trigger).await else {
+            return response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Could not open invocation log\n",
+            );
+        };
+        let mut config = self.execution_config(route.workflow, route.namespace);
+        config.wasi.stdio.output = Some(invocation.output());
+        let run = HttpRun {
+            invocation: Some(invocation),
+            deadline,
+        };
         match self
             .runtime
             .execute(component, config, request, MAX_BODY_BYTES)
             .await
         {
-            Ok(response) => response,
+            Ok(response) => {
+                run.finish(json!({"kind": "response", "http_status": response.status().as_u16()}));
+                response
+            }
             Err(error) => {
-                eprintln!(
-                    "HTTP workflow '{}/{}' failed at {:?}",
-                    route.namespace.id,
-                    route.workflow.workflow_id,
-                    error.stage(),
-                );
+                run.finish(logging::runtime_error(&error, Some(502)));
                 response(StatusCode::BAD_GATEWAY, "Guest workflow failed\n")
             }
         }
+    }
+
+    async fn log_http_rejection(&self, method: &str, path: &str, status: StatusCode) {
+        self.logger
+            .service(
+                "http_rejected",
+                json!({
+                    "method": method,
+                    "path": path,
+                    "http_status": status.as_u16(),
+                }),
+            )
+            .await;
     }
 
     fn execution_config(
@@ -256,6 +330,32 @@ impl Service {
                 .get(&namespace.id)
                 .filter(|_| workflow.events_enabled)
                 .cloned(),
+        }
+    }
+}
+
+struct HttpRun {
+    invocation: Option<Invocation>,
+    deadline: Option<RequestDeadline>,
+}
+
+impl HttpRun {
+    fn finish(mut self, outcome: Value) {
+        if let Some(invocation) = self.invocation.take() {
+            invocation.finish(outcome);
+        }
+    }
+}
+
+impl Drop for HttpRun {
+    fn drop(&mut self) {
+        if self
+            .deadline
+            .as_ref()
+            .is_some_and(RequestDeadline::timed_out)
+            && let Some(invocation) = self.invocation.take()
+        {
+            invocation.finish(json!({"kind": "timed_out", "http_status": 504}));
         }
     }
 }

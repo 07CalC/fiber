@@ -5,14 +5,17 @@ use std::{
 
 use anyhow::{Context, Result};
 use fiber_cron::Schedule;
+use fiber_log::{Logger, Trigger};
 use fiber_runtime::{CronComponent, CronContext, WorkflowExecutionConfig, WorkflowRuntime};
+use serde_json::json;
 use tokio::sync::Semaphore;
 
-use crate::{Registry, Workflow};
+use crate::{Registry, Workflow, logging};
 
 pub(crate) struct CronJob {
     pub(crate) workflow: Workflow,
     schedule: Schedule,
+    expression: String,
     component: Arc<CronComponent>,
 }
 
@@ -47,6 +50,7 @@ pub(crate) fn compile_jobs(
             Ok(Arc::new(CronJob {
                 workflow: workflow.clone(),
                 schedule,
+                expression: cron.expression.clone(),
                 component,
             }))
         })
@@ -59,14 +63,25 @@ impl CronJob {
         runtime: &WorkflowRuntime,
         mut config: WorkflowExecutionConfig,
         capacity: &Semaphore,
+        logger: &Logger,
     ) {
         config.wasi.limits.timeout = Some(5_000);
         let result = self
             .schedule
             .run(|scheduled_at| {
-                let config = config.clone();
+                let mut config = config.clone();
                 async move {
                     let Ok(_permit) = capacity.try_acquire() else {
+                        logger
+                            .service(
+                                "cron_capacity_exhausted",
+                                json!({
+                                    "namespace": self.workflow.namespace_id,
+                                    "workflow": self.workflow.workflow_id,
+                                    "scheduled_at_unix_ms": scheduled_at,
+                                }),
+                            )
+                            .await;
                         return;
                     };
                     let context = CronContext {
@@ -74,30 +89,33 @@ impl CronJob {
                         workflow_id: self.workflow.workflow_id.clone(),
                         scheduled_at_unix_ms: scheduled_at,
                     };
-                    match runtime
+                    let trigger = Trigger::Cron {
+                        expression: self.expression.clone(),
+                        scheduled_at_unix_ms: scheduled_at,
+                    };
+                    let Ok(invocation) = logging::begin(logger, &self.workflow, trigger).await
+                    else {
+                        return;
+                    };
+                    config.wasi.stdio.output = Some(invocation.output());
+                    let result = runtime
                         .execute_cron(&self.component, config, &context)
-                        .await
-                    {
-                        Ok(status) if status.is_success() => {}
-                        Ok(_) => eprintln!(
-                            "Cron workflow '{}/{}' did not succeed",
-                            context.namespace_id, context.workflow_id
-                        ),
-                        Err(error) => eprintln!(
-                            "Cron workflow '{}/{}' failed at {:?}",
-                            context.namespace_id,
-                            context.workflow_id,
-                            error.stage()
-                        ),
-                    }
+                        .await;
+                    invocation.finish(logging::outcome(result));
                 }
             })
             .await;
         if let Err(error) = result {
-            eprintln!(
-                "Cron schedule for '{}/{}' stopped: {error}",
-                self.workflow.namespace_id, self.workflow.workflow_id
-            );
+            logger
+                .service(
+                    "cron_schedule_stopped",
+                    json!({
+                        "namespace": self.workflow.namespace_id,
+                        "workflow": self.workflow.workflow_id,
+                        "error": error.to_string(),
+                    }),
+                )
+                .await;
         }
     }
 }

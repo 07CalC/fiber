@@ -529,10 +529,12 @@ name = "fiber-http"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "fiber-log",
  "http",
  "http-body-util",
  "hyper",
  "hyper-util",
+ "serde_json",
  "tokio",
 ]
 
@@ -548,6 +550,12 @@ dependencies = [
 [[package]]
 name = "fiber-log"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
 
 [[package]]
 name = "fiber-queue"
@@ -563,9 +571,11 @@ name = "fiber-runtime"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "bytes",
  "fiber-events",
  "fiber-kv",
+ "fiber-log",
  "fiber-queue",
  "fiber-sqlite",
  "http",
@@ -596,11 +606,13 @@ dependencies = [
  "fiber-events",
  "fiber-http",
  "fiber-kv",
+ "fiber-log",
  "fiber-queue",
  "fiber-runtime",
  "fiber-sqlite",
  "http",
  "rusqlite",
+ "serde_json",
  "tempdir",
  "tokio",
 ]
@@ -1943,6 +1955,7 @@ version = "1.30.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "22fba122fa19a06b197404c06a270ca3f71336b6be37e3caacbb1f8060bd844b"
 dependencies = [
+ "getrandom",
  "js-sys",
  "wasm-bindgen",
 ]
