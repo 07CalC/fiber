@@ -1,12 +1,23 @@
-use std::{env, net::SocketAddr};
+use std::{env, net::SocketAddr, path::Path};
 
 use anyhow::{Context, Result, bail};
 use tokio::net::TcpListener;
 
 mod dev;
+mod init;
 mod manifest;
 
-const USAGE: &str = "Usage: fiber dev [--listen <address>]\n\
+const USAGE: &str = "Usage: fiber <command>\n\
+                     \n\
+                     fiber init [directory]          Create a Rust workflow namespace.\n\
+                     fiber dev [--listen <address>]  Run a local workflow or namespace.";
+
+const INIT_USAGE: &str = "Usage: fiber init [directory]\n\
+                          \n\
+                          Create a Rust workflow namespace in the given directory.\n\
+                          Defaults to the current directory.";
+
+const DEV_USAGE: &str = "Usage: fiber dev [--listen <address>]\n\
                      \n\
                      Run the workflow or namespace declared in ./fiber.toml.\n\
                      The default listen address is 127.0.0.1:3000.";
@@ -18,18 +29,27 @@ async fn main() -> Result<()> {
         .map(|arg| arg.into_string().ok().context("Arguments must be UTF-8"))
         .collect::<Result<Vec<_>>>()?;
     let arguments: Vec<_> = arguments.iter().map(String::as_str).collect();
-    let address = match arguments.as_slice() {
-        ["dev"] => SocketAddr::from(([127, 0, 0, 1], 3000)),
-        ["dev", "--listen", address] => address
-            .parse()
-            .with_context(|| format!("Invalid listen address '{address}'"))?,
-        [] | ["--help" | "-h"] | ["dev", "--help" | "-h"] => {
-            println!("{USAGE}");
-            return Ok(());
+    match arguments.as_slice() {
+        [] | ["--help" | "-h"] => println!("{USAGE}"),
+        ["init", "--help" | "-h"] => println!("{INIT_USAGE}"),
+        ["dev", "--help" | "-h"] => println!("{DEV_USAGE}"),
+        ["init"] => init::run(Path::new("."))?,
+        ["init", directory] if !directory.starts_with('-') => init::run(Path::new(directory))?,
+        ["init", ..] => bail!("{INIT_USAGE}"),
+        ["dev"] => serve_dev(SocketAddr::from(([127, 0, 0, 1], 3000))).await?,
+        ["dev", "--listen", address] => {
+            let address = address
+                .parse()
+                .with_context(|| format!("Invalid listen address '{address}'"))?;
+            serve_dev(address).await?;
         }
+        ["dev", ..] => bail!("{DEV_USAGE}"),
         _ => bail!("{USAGE}"),
-    };
+    }
+    Ok(())
+}
 
+async fn serve_dev(address: SocketAddr) -> Result<()> {
     let project = env::current_dir().context("Could not determine the project directory")?;
     let listener = TcpListener::bind(address)
         .await

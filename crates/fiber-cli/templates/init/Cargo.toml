@@ -1,0 +1,7 @@
+[workspace]
+resolver = "3"
+members = ["workflows/submit-report", "workflows/report-worker"]
+exclude = ["vendor/crates/fiber-sdk"]
+
+[workspace.dependencies]
+fiber-sdk = { path = "vendor/crates/fiber-sdk" }

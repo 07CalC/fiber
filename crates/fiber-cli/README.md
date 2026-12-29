@@ -10,6 +10,30 @@ the method and duration are colored by response status. The startup URL is
 printed on stdout; request summaries go to stderr. Detailed HTTP invocation
 records and guest output are available in the [production logs](../fiber-log/README.md).
 
+## Start a project
+
+With `fiber` and Rust installed:
+
+```sh
+fiber init my-reports
+cd my-reports
+rustup target add wasm32-wasip2
+cargo build --release
+fiber dev
+```
+
+From another terminal, send a report:
+
+```sh
+curl -fsS --data 'weekly report' http://127.0.0.1:3000/reports
+```
+
+`fiber init` creates a namespace manifest, a Rust workspace, an HTTP producer
+and queue worker, the SDK they use, and a README with instructions for checking
+the worker's output. Run `fiber init` without a directory to initialize the
+current directory. It leaves existing files in place and refuses to overwrite
+any file required by the starter project.
+
 ## Try it with curl
 
 From the repository root:

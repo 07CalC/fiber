@@ -22,6 +22,89 @@ const REPORT_WORKER: &str =
     include_str!("../../../examples/reports/workflows/report-worker/fiber.toml");
 
 #[tokio::test]
+async fn init_creates_a_self_contained_namespace_that_builds_and_runs() {
+    let parent = TempDir::new("fiber_init").unwrap();
+    let root = parent.path().join("My-Reports");
+    let output = Command::new(env!("CARGO_BIN_EXE_fiber"))
+        .current_dir(parent.path())
+        .args(["init", "My-Reports"])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(root.join("README.md").is_file());
+    assert!(root.join(".gitignore").is_file());
+    assert!(!root.join(".fiber").exists());
+    assert!(!root.join("target").exists());
+
+    let output = timeout(
+        Duration::from_secs(120),
+        Command::new(env!("CARGO"))
+            .current_dir(&root)
+            .env_remove("CARGO_BUILD_TARGET")
+            .env_remove("CARGO_TARGET_DIR")
+            .args(["build", "--offline", "--release"])
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .expect("timed out building the generated project")
+    .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let (_service, address) = start(&root).await;
+    let id = submit_report(address, "generated report").await;
+    let files = root.join(".fiber/namespaces/my-reports/workflows/report-worker/files");
+    assert_eq!(report_output(&files, &id).await, "generated report");
+}
+
+#[tokio::test]
+async fn init_in_the_current_directory_keeps_existing_files_and_refuses_collisions() {
+    let project = TempDir::new("fiber_init_existing").unwrap();
+    let root = project.path();
+    let run_init = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_fiber"));
+        command.current_dir(root).arg("init");
+        command
+    };
+
+    let readme = root.join("README.md");
+    fs::write(&readme, "existing README").unwrap();
+    let failed = run_init().output().await.unwrap();
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("README.md"));
+    assert_eq!(fs::read_to_string(&readme).unwrap(), "existing README");
+    assert!(!root.join("fiber.toml").exists());
+    assert!(!root.join("workflows").exists());
+
+    fs::rename(&readme, root.join("notes.txt")).unwrap();
+    let initialized = run_init().output().await.unwrap();
+    assert!(
+        initialized.status.success(),
+        "{}",
+        String::from_utf8_lossy(&initialized.stderr)
+    );
+    assert!(readme.is_file());
+    assert!(
+        fs::read_to_string(root.join("fiber.toml"))
+            .unwrap()
+            .contains("kind = \"namespace\"")
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("notes.txt")).unwrap(),
+        "existing README"
+    );
+}
+
+#[tokio::test]
 async fn dev_serves_the_project_and_keeps_state_when_the_manifest_changes() {
     let project = TempDir::new("fiber_dev").unwrap();
     let dir = project.path();

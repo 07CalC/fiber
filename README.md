@@ -7,11 +7,9 @@ project, with its state in `./.fiber/`.
 
 ## Get started
 
-Write your own workflow with the [Rust SDK](crates/fiber-sdk/README.md#write-a-workflow),
-or follow the [HTTP quickstart](crates/fiber-cli/README.md#try-it-with-curl)
-to start one workflow with `fiber dev`, or try the
-[reports namespace](crates/fiber-cli/README.md#try-the-reports-namespace)
-to run an HTTP producer and queue worker together.
+Use [`fiber init`](crates/fiber-cli/README.md#start-a-project) to create a
+namespace with an HTTP producer and queue worker. To write a standalone
+workflow, see the [Rust SDK quickstart](crates/fiber-sdk/README.md#write-a-workflow).
 
 ## Crates
 
@@ -19,7 +17,7 @@ to run an HTTP producer and queue worker together.
 | --- | --- |
 | [`fiber-sdk`](crates/fiber-sdk/README.md) | Write a Rust workflow using Fiber's guest types and functions. |
 | [`fiber-runtime`](crates/fiber-runtime/README.md) | Embed Fiber in a Rust application or configure what a guest can access. |
-| [`fiber-cli`](crates/fiber-cli/README.md) | Run a workflow locally with `fiber dev`. |
+| [`fiber-cli`](crates/fiber-cli/README.md) | Create a project with `fiber init` and run it with `fiber dev`. |
 | [`fiberd`](crates/fiberd/README.md) | Serve deployed workflows from a master database. |
 | [`fiber-guest`](crates/fiber-guest/README.md) | Build example components that exercise WASI capabilities. |
 | [`fiber-core`](crates/fiber-core/README.md) | See the workflow data model and what it currently represents. |
