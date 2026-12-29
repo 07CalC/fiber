@@ -2,28 +2,30 @@
 
 use fiber_sdk::{
     events::{self, Error},
-    http::{self, Guest, IncomingRequest, Method, ResponseOutparam},
+    http::{self, Method, Request, RequestError, Response, StatusCode},
 };
 
-#[path = "../src/http_request.rs"]
-mod http_request;
 struct EventPublisher;
 
-http::export!(EventPublisher);
+http::serve!(EventPublisher);
 
-impl Guest for EventPublisher {
-    fn handle(request: IncomingRequest, out: ResponseOutparam) {
+impl http::Handler for EventPublisher {
+    fn handle(request: Request) -> Result<Response, RequestError> {
         if !matches!(request.method(), Method::Post) {
-            return http::respond(out, 405, b"Use POST\n");
+            return Ok(http::text(StatusCode::METHOD_NOT_ALLOWED, "Use POST\n"));
         }
-        let Ok(payload) = http_request::read_bounded_body(&request, 64 * 1024 + 1) else {
-            return http::respond(out, 400, b"Could not read request body\n");
+        let payload = request.body_bytes()?;
+        let response = match events::publish("report", payload) {
+            Ok(id) => http::text(StatusCode::ACCEPTED, format!("{id}\n")),
+            Err(Error::NotEnabled) => http::text(StatusCode::FORBIDDEN, "Events not enabled\n"),
+            Err(Error::PayloadTooLarge) => {
+                http::text(StatusCode::PAYLOAD_TOO_LARGE, "Payload too large\n")
+            }
+            Err(_) => http::text(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not publish event\n",
+            ),
         };
-        match events::publish("report", &payload) {
-            Ok(id) => http::respond(out, 202, format!("{id}\n").as_bytes()),
-            Err(Error::NotEnabled) => http::respond(out, 403, b"Events not enabled\n"),
-            Err(Error::PayloadTooLarge) => http::respond(out, 413, b"Payload too large\n"),
-            Err(_) => http::respond(out, 500, b"Could not publish event\n"),
-        }
+        Ok(response)
     }
 }

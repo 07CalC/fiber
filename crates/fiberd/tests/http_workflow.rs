@@ -18,6 +18,81 @@ use tokio::{
 };
 
 #[tokio::test]
+async fn http_sdk_exposes_query_headers_and_typed_bodies() {
+    let dir = TempDir::new("fiberd_http_request_sdk").unwrap();
+    let master = dir.path().join("master.sqlite");
+    seed_deployments(&master, "examples/inspect_request.wasm");
+
+    let server = TestServer::start(&master).await;
+    let address = server.address;
+    let path = "/alpha?search=two+words&search=other&tag=a%2Bb&tag=c&limit=2";
+    let json = r#"{"message":"hello"}"#;
+    let (status, body) = request_with_headers(
+        address,
+        "POST",
+        path,
+        json,
+        &[
+            ("Content-Type", "application/json"),
+            ("X-Source", "one"),
+            ("x-source", "two"),
+        ],
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        body,
+        format!(
+            "/alpha {address} http=true\nsearch=two words tags=a+b,c limit=2\nsource=one (2)\nhello ({} bytes)\n",
+            json.len()
+        ),
+    );
+
+    let form = "message=hello+from+form";
+    let (status, body) = request_with_headers(
+        address,
+        "POST",
+        "/beta?limit=3",
+        form,
+        &[(
+            "content-type",
+            "application/x-www-form-urlencoded; charset=utf-8",
+        )],
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(
+        body.ends_with(&format!("hello from form ({} bytes)\n", form.len())),
+        "{body}"
+    );
+
+    let (status, body) = request_with_headers(
+        address,
+        "POST",
+        "/beta?limit=1",
+        "plain text",
+        &[("content-type", "text/plain; charset=utf-8")],
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(body.ends_with("plain text (10 bytes)\n"), "{body}");
+
+    assert_eq!(
+        request(address, "POST", "/alpha?limit=bad", json).await,
+        (400, "Invalid query parameters\n".into())
+    );
+    assert_eq!(
+        request(address, "POST", "/alpha?limit=1", "{").await,
+        (400, "Invalid JSON body\n".into())
+    );
+    assert_eq!(
+        request(address, "POST", "/alpha?limit=1", &"a".repeat(257)).await,
+        (413, "Request body too large\n".into())
+    );
+    server.stop().await;
+}
+
+#[tokio::test]
 async fn saves_http_context_guest_output_and_outcomes_in_separate_files() {
     let dir = TempDir::new("fiberd_invocation_logs").unwrap();
     let master = dir.path().join("master.sqlite");
@@ -594,11 +669,26 @@ fn guest_path(component: &str) -> PathBuf {
 }
 
 async fn request(address: SocketAddr, method: &str, path: &str, body: &str) -> (u16, String) {
+    request_with_headers(address, method, path, body, &[]).await
+}
+
+async fn request_with_headers(
+    address: SocketAddr,
+    method: &str,
+    path: &str,
+    body: &str,
+    headers: &[(&str, &str)],
+) -> (u16, String) {
     let mut stream = TcpStream::connect(address).await.unwrap();
-    let request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+    let mut request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nContent-Length: {}\r\n",
         body.len(),
     );
+    for (name, value) in headers {
+        request.push_str(&format!("{name}: {value}\r\n"));
+    }
+    request.push_str("\r\n");
+    request.push_str(body);
     stream.write_all(request.as_bytes()).await.unwrap();
 
     let mut bytes = Vec::new();

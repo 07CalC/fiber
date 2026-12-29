@@ -10,6 +10,7 @@ crate-type = ["cdylib"]
 
 [target.'cfg(target_os = "wasi")'.dependencies]
 fiber-sdk.workspace = true
+serde = { version = "1", features = ["derive"] }
 
 [[example]]
 name = "sqlite_workflow"
@@ -41,4 +42,8 @@ crate-type = ["cdylib"]
 
 [[example]]
 name = "http_logging"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "inspect_request"
 crate-type = ["cdylib"]

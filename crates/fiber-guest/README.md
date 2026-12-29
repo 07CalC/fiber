@@ -25,6 +25,7 @@ under `target/wasm32-wasip2/release/`.
 | [`event_publisher`](examples/event_publisher.rs) | An HTTP guest that publishes its POST body as a named event and returns the event ID. |
 | [`event_workflow`](examples/event_workflow.rs) | An event subscriber that writes the payload to a file named by event ID. See the [fiberd event demo](../fiberd/README.md#try-a-durable-event-workflow). |
 | [`http_logging`](examples/http_logging.rs) | An HTTP guest that writes to stdout and stderr. Routes `/trap`, `/timeout`, and `/noisy` exercise failure and output limits when deployed at those paths. |
+| [`inspect_request`](examples/inspect_request.rs) | Reads decoded query parameters, repeated headers, and typed JSON or form data through the HTTP SDK. |
 
 Run the KV guest through the [`fiber dev` quickstart](../fiber-cli/README.md#try-it-with-curl)
 or load the command components through [`fiber-runtime`](../fiber-runtime/README.md).

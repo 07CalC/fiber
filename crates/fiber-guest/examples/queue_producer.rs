@@ -1,29 +1,28 @@
 #![cfg(target_os = "wasi")]
 
 use fiber_sdk::{
-    http::{self, Guest, IncomingRequest, Method, ResponseOutparam},
+    http::{self, Method, Request, RequestError, Response, StatusCode},
     queue::{self, Error},
 };
 
-#[path = "../src/http_request.rs"]
-mod http_request;
 struct Producer;
 
-http::export!(Producer);
+http::serve!(Producer);
 
-impl Guest for Producer {
-    fn handle(request: IncomingRequest, out: ResponseOutparam) {
+impl http::Handler for Producer {
+    fn handle(request: Request) -> Result<Response, RequestError> {
         if !matches!(request.method(), Method::Post) {
-            return http::respond(out, 405, b"Use POST\n");
+            return Ok(http::text(StatusCode::METHOD_NOT_ALLOWED, "Use POST\n"));
         }
-        let Ok(payload) = http_request::read_bounded_body(&request, 64 * 1024 + 1) else {
-            return http::respond(out, 400, b"Could not read request body\n");
+        let payload = request.body_bytes()?;
+        let response = match queue::enqueue("reports", payload) {
+            Ok(id) => http::text(StatusCode::ACCEPTED, format!("{id}\n")),
+            Err(Error::NotEnabled) => http::text(StatusCode::FORBIDDEN, "Queue not enabled\n"),
+            Err(Error::PayloadTooLarge) => {
+                http::text(StatusCode::PAYLOAD_TOO_LARGE, "Payload too large\n")
+            }
+            Err(_) => http::text(StatusCode::INTERNAL_SERVER_ERROR, "Could not enqueue job\n"),
         };
-        match queue::enqueue("reports", &payload) {
-            Ok(id) => http::respond(out, 202, format!("{id}\n").as_bytes()),
-            Err(Error::NotEnabled) => http::respond(out, 403, b"Queue not enabled\n"),
-            Err(Error::PayloadTooLarge) => http::respond(out, 413, b"Payload too large\n"),
-            Err(_) => http::respond(out, 500, b"Could not enqueue job\n"),
-        }
+        Ok(response)
     }
 }

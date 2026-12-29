@@ -57,6 +57,10 @@ const SDK_FILES: &[(&str, &str)] = &[
         include_str!("../../fiber-sdk/src/http.rs"),
     ),
     (
+        "vendor/crates/fiber-sdk/src/http/request.rs",
+        include_str!("../../fiber-sdk/src/http/request.rs"),
+    ),
+    (
         "vendor/wit/fiber-kv/workflow.wit",
         include_str!("../../../wit/fiber-kv/workflow.wit"),
     ),
