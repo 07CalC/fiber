@@ -15,6 +15,7 @@ impl Guest for LoggingWorkflow {
         println!("handling {path}");
         eprintln!("diagnostic for {path}");
         match path {
+            "/message" => io::stderr().write_all(b"unfinished stderr line").unwrap(),
             "/trap" => panic!("example guest trap"),
             "/timeout" => loop {
                 std::hint::spin_loop();

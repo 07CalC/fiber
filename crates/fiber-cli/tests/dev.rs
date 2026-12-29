@@ -2,7 +2,7 @@ use std::{
     fs,
     net::SocketAddr,
     path::{Path, PathBuf},
-    process::Stdio,
+    process::{Output, Stdio},
     time::Duration,
 };
 
@@ -115,7 +115,14 @@ async fn dev_serves_the_project_and_keeps_state_when_the_manifest_changes() {
     )
     .unwrap();
 
-    let (mut service, address) = start(dir).await;
+    let (mut service, address, banner) = start_with_banner(dev_command(dir)).await;
+    assert!(banner.contains("Namespace: Development (dev)"), "{banner}");
+    assert!(
+        banner.lines().any(|line| line
+            .split_whitespace()
+            .eq(["message", "kv", "HTTP", "/message"])),
+        "{banner}"
+    );
     assert_eq!(
         request(address, "PUT", "/message", "hello").await,
         (200, "Stored\n".into())
@@ -267,19 +274,10 @@ async fn dev_preserves_the_previous_registry_when_a_namespace_cannot_start() {
 }
 
 #[tokio::test]
-async fn dev_prints_only_the_method_path_and_duration_for_each_http_request() {
+async fn dev_labels_guest_output_and_keeps_http_access_lines_concise() {
     let project = TempDir::new("fiber_dev_logs").unwrap();
     let dir = project.path();
-    fs::write(
-        dir.join("fiber.toml"),
-        MANIFEST.replace("kv_workflow.wasm", "http_logging.wasm"),
-    )
-    .unwrap();
-    fs::copy(
-        guest_component("http_logging.wasm"),
-        dir.join("http_logging.wasm"),
-    )
-    .unwrap();
+    logging_project(dir, "/message");
     let mut command = dev_command(dir);
     command.stderr(Stdio::piped());
     let (mut child, address) = start_command(command).await;
@@ -289,19 +287,307 @@ async fn dev_prints_only_the_method_path_and_duration_for_each_http_request() {
     );
     assert_eq!(request(address, "GET", "/missing", "").await.0, 404);
     let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
-    for path in ["/message", "/missing"] {
+    for (prefix, timed) in [
+        ("[fiber]: GET /message started", false),
+        ("[message]: handling /message", false),
+        ("[message]: diagnostic for /message", false),
+        ("[message]: unfinished stderr line", false),
+        ("[fiber]: GET /message ", true),
+        ("[fiber]: GET /missing ", true),
+    ] {
         let line = timeout(Duration::from_secs(5), lines.next_line())
             .await
             .unwrap()
             .unwrap()
             .unwrap();
-        let duration = line
-            .strip_prefix(&format!("GET {path} "))
-            .and_then(|value| value.strip_suffix("ms"))
-            .unwrap_or_else(|| panic!("unexpected dev log line: {line}"));
-        assert!(duration.parse::<u64>().is_ok(), "{line}");
+        if timed {
+            let duration = line
+                .strip_prefix(prefix)
+                .and_then(|value| value.strip_suffix("ms"))
+                .unwrap_or_else(|| panic!("unexpected dev log line: {line}"));
+            assert!(duration.parse::<u64>().is_ok(), "{line}");
+        } else {
+            assert_eq!(line, prefix);
+        }
     }
     assert!(!dir.join(".fiber/service/logs").exists());
+}
+
+#[tokio::test]
+async fn dev_summarizes_queue_cron_and_event_runs() {
+    let project = TempDir::new("fiber_dev_background_logs").unwrap();
+    let root = project.path();
+    reports_project(root);
+    for (id, component, trigger) in [
+        (
+            "heartbeat",
+            "cron_workflow.wasm",
+            "type = \"cron\"\nexpression = \"*/1 * * * * *\"\n",
+        ),
+        (
+            "publish-report",
+            "event_publisher.wasm",
+            "type = \"http\"\npath = \"/publish\"\n\n[permissions]\nevents = true\n",
+        ),
+        (
+            "event-worker",
+            "event_workflow.wasm",
+            "type = \"event\"\nname = \"report\"\n",
+        ),
+    ] {
+        let directory = root.join("workflows").join(id);
+        fs::create_dir(&directory).unwrap();
+        fs::copy(guest_component(component), directory.join(component)).unwrap();
+        fs::write(
+            directory.join("fiber.toml"),
+            format!(
+                "schema_version = 1\nid = \"{id}\"\nrevision = \"dev\"\ncomponent = \"{component}\"\n\n[trigger]\n{trigger}"
+            ),
+        )
+        .unwrap();
+    }
+
+    let mut command = dev_command(root);
+    command.stderr(Stdio::piped());
+    let (mut child, address, banner) = start_with_banner(command).await;
+    assert!(banner.contains("◆ fiber dev"), "{banner}");
+    assert!(banner.contains("Namespace: Reports (reports)"), "{banner}");
+    assert!(
+        banner.contains(&format!("Local: http://{address}")),
+        "{banner}"
+    );
+    assert!(!banner.contains('\x1b'), "{banner}");
+    assert!(!banner.contains("State:"), "{banner}");
+    for row in [
+        &["event-worker", "none", "Event", "\"report\""][..],
+        &[
+            "heartbeat",
+            "none",
+            "Cron",
+            "\"*/1",
+            "*",
+            "*",
+            "*",
+            "*",
+            "*\"",
+        ],
+        &["publish-report", "events", "HTTP", "/publish"],
+        &["report-worker", "none", "Queue", "\"reports\""],
+        &["submit-report", "queue", "HTTP", "/reports"],
+    ] {
+        assert!(
+            banner
+                .lines()
+                .any(|line| line.split_whitespace().eq(row.iter().copied())),
+            "missing workflow row {row:?} in:\n{banner}"
+        );
+    }
+    let job = submit_report(address, "private queue payload").await;
+    let (status, event) = request(address, "POST", "/publish", "private event payload").await;
+    assert_eq!(status, 202);
+    let event = event.trim();
+    let queue_summary = format!(
+        "[fiber]: QUEUE reports/report-worker key=\"reports\" job={job} attempt=1 handler ok "
+    );
+    let queue_start =
+        format!("[fiber]: QUEUE reports/report-worker key=\"reports\" job={job} attempt=1 started");
+    let event_summary =
+        format!("[fiber]: EVENT reports/event-worker name=\"report\" event={event} attempt=1 ok ");
+    let saved = format!("[report-worker]: Saved report {job}");
+    // The cron example requires LABEL, which is absent from the dev namespace.
+    let expected = [
+        ("[fiber]: POST /reports ", "ms"),
+        ("[fiber]: POST /publish ", "ms"),
+        (&queue_summary, "ms"),
+        (&event_summary, "ms"),
+        (
+            "[fiber]: CRON reports/heartbeat failed ",
+            "ms: guest returned an error",
+        ),
+    ];
+    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+    timeout(Duration::from_secs(8), async {
+        let mut seen = [false; 5];
+        let mut worker_started = false;
+        let mut worker_logged = false;
+        while seen.contains(&false) || !worker_logged {
+            let line = lines.next_line().await.unwrap().expect("dev stderr closed");
+            if line == queue_start {
+                worker_started = true;
+                continue;
+            }
+            if line == saved {
+                assert!(worker_started, "queue start must precede guest output");
+                assert!(!seen[2], "guest output must precede the completion summary");
+                worker_logged = true;
+                continue;
+            }
+            let (index, duration) = expected
+                .iter()
+                .enumerate()
+                .find_map(|(index, (prefix, suffix))| {
+                    let duration = line.strip_prefix(*prefix)?.strip_suffix(*suffix)?;
+                    Some((index, duration))
+                })
+                .unwrap_or_else(|| panic!("unexpected dev log line: {line}"));
+            assert!(duration.parse::<u64>().is_ok(), "{line}");
+            seen[index] = true;
+        }
+    })
+    .await
+    .expect("timed out waiting for background summaries");
+}
+
+#[tokio::test]
+async fn dev_verbose_keeps_queue_invocation_records_and_summary() {
+    let project = TempDir::new("fiber_dev_verbose_queue").unwrap();
+    let root = project.path();
+    reports_project(root);
+    let mut command = dev_command(root);
+    command.arg("--verbose").stderr(Stdio::piped());
+    let (mut child, address) = start_command(command).await;
+    let job = submit_report(address, "weekly report").await;
+    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+    let output = timeout(Duration::from_secs(5), async {
+        let mut output = Vec::new();
+        loop {
+            let line = lines.next_line().await.unwrap().expect("dev stderr closed");
+            let is_summary =
+                line.starts_with("[fiber]: QUEUE reports/report-worker ") && line.ends_with("ms");
+            output.push(line);
+            if is_summary {
+                break output.join("\n");
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for the queue summary");
+    let started = output
+        .lines()
+        .find(|line| line.contains(" invocation_started ") && line.contains(&job))
+        .expect("missing queue invocation start");
+    let invocation_id = started.split_whitespace().nth(2).unwrap();
+    assert!(
+        output
+            .lines()
+            .any(|line| line.contains(" invocation_finished ") && line.contains(invocation_id)),
+        "{output}"
+    );
+    assert!(
+        output.contains(&format!("job={job} attempt=1 handler ok ")),
+        "{output}"
+    );
+}
+
+#[tokio::test]
+async fn dev_verbose_explains_a_guest_trap_and_keeps_the_access_line() {
+    let project = TempDir::new("fiber_dev_verbose").unwrap();
+    let dir = project.path();
+    logging_project(dir, "/trap");
+    let mut command = dev_command(dir);
+    command.arg("--verbose").stderr(Stdio::piped());
+    let (mut child, address) = start_command(command).await;
+    assert_eq!(
+        request(address, "GET", "/trap?secret-query", "").await,
+        (502, "Guest workflow failed\n".into())
+    );
+    assert_eq!(request(address, "GET", "/missing", "").await.0, 404);
+
+    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+    let output = timeout(Duration::from_secs(5), async {
+        let mut output = String::new();
+        loop {
+            let line = lines.next_line().await.unwrap().expect("dev stderr closed");
+            output.push_str(&line);
+            output.push('\n');
+            if line.starts_with("[fiber]: GET /missing ") {
+                break output;
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for verbose logs");
+
+    let started = output
+        .lines()
+        .find(|line| line.contains(" invocation_started "))
+        .expect("missing invocation start");
+    let invocation_id = started.split_whitespace().nth(2).unwrap();
+    assert!(started.contains(r#""dev"/"message"@"dev""#), "{started}");
+    let access = output
+        .lines()
+        .position(|line| line == "[fiber]: GET /trap started")
+        .unwrap();
+    let guest = output
+        .lines()
+        .position(|line| line == "[message]: handling /trap")
+        .unwrap();
+    assert!(access < guest, "{output}");
+    assert!(
+        output
+            .lines()
+            .any(|line| line == "[message]: diagnostic for /trap"),
+        "{output}"
+    );
+    assert!(
+        output.lines().any(|line| line.starts_with("[fiber]: ")
+            && line.contains(invocation_id)
+            && line.contains(" invocation_finished ")),
+        "{output}"
+    );
+    assert!(output.contains(r#""kind":"runtime_error""#), "{output}");
+    assert!(output.contains(r#""cause":"wasm trap:"#), "{output}");
+    assert!(!output.contains("secret-query"), "{output}");
+    assert!(!dir.join(".fiber/service/logs").exists());
+}
+
+#[tokio::test]
+async fn dev_streams_guest_output_between_start_and_timeout() {
+    let project = TempDir::new("fiber_dev_timeout_logs").unwrap();
+    let dir = project.path();
+    logging_project(dir, "/timeout");
+    let mut command = dev_command(dir);
+    command.stderr(Stdio::piped());
+    let (mut child, address) = start_command(command).await;
+    let response = tokio::spawn(request(address, "GET", "/timeout", ""));
+    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+    timeout(Duration::from_secs(4), async {
+        for expected in [
+            "[fiber]: GET /timeout started",
+            "[message]: handling /timeout",
+            "[message]: diagnostic for /timeout",
+        ] {
+            assert_eq!(lines.next_line().await.unwrap().unwrap(), expected);
+        }
+    })
+    .await
+    .expect("guest output should be visible before the request times out");
+    assert_eq!(response.await.unwrap().0, 504);
+    assert_eq!(request(address, "GET", "/missing", "").await.0, 404);
+    let output = timeout(Duration::from_secs(5), async {
+        let mut output = Vec::new();
+        while let Some(line) = lines.next_line().await.unwrap() {
+            let done = line.starts_with("[fiber]: GET /missing ");
+            output.push(line);
+            if done {
+                break;
+            }
+        }
+        output
+    })
+    .await
+    .expect("timed out waiting for access lines");
+    assert_eq!(output.len(), 2, "{output:?}");
+    let duration = output[0]
+        .strip_prefix("[fiber]: GET /timeout ")
+        .and_then(|value| value.strip_suffix("ms"))
+        .and_then(|value| value.parse::<u64>().ok())
+        .expect("expected a timed completion line");
+    assert!(duration >= 5_000, "{output:?}");
+    assert!(
+        output[1].starts_with("[fiber]: GET /missing "),
+        "{output:?}"
+    );
 }
 
 #[tokio::test]
@@ -313,6 +599,140 @@ async fn dev_reports_a_missing_component_before_provisioning_state() {
     assert!(error.contains("kv_workflow.wasm"), "{error}");
     assert!(error.contains("build it first"), "{error}");
     assert!(!project.path().join(".fiber").exists());
+}
+
+#[tokio::test]
+async fn inspect_lists_the_last_successful_local_deployment() {
+    let project = TempDir::new("fiber_inspect_workflows").unwrap();
+    let root = project.path();
+    let missing = inspect_command(root, &[]).await;
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("run `fiber dev` here first"));
+    assert!(!root.join(".fiber").exists());
+
+    let (producer, _) = reports_project(root);
+    let (mut service, _) = start(root).await;
+    let output = inspect_stdout(root, &[]).await;
+    assert!(output.contains("Namespace: reports"), "{output}");
+    assert!(
+        output.contains("report-worker (revision \"dev\")\n    Trigger: queue \"reports\"\n    Permissions: none"),
+        "{output}"
+    );
+    assert!(
+        output.contains("submit-report (revision \"dev\")\n    Trigger: http \"/reports\"\n    Permissions: queue"),
+        "{output}"
+    );
+    let files = Path::new("report-worker").join("files");
+    assert!(output.contains(files.to_str().unwrap()), "{output}");
+
+    service.kill().await.unwrap();
+    fs::remove_file(producer.join("fiber.toml")).unwrap();
+    assert_eq!(inspect_stdout(root, &[]).await, output);
+}
+
+#[tokio::test]
+async fn inspect_job_reports_pending_leased_and_retry_states() {
+    let project = TempDir::new("fiber_inspect_job").unwrap();
+    let (producer, _) = reports_project(project.path());
+    let (_service, address) = start(&producer).await;
+    let id = submit_report(address, "payload not shown by inspect").await;
+    let args = ["job", &id];
+    let pending = inspect_stdout(&producer, &args).await;
+    for line in [
+        "Namespace: dev",
+        "Delivery key: \"reports\"",
+        "Attempts: 0",
+        "Status: pending",
+        "Consumer: none deployed for this delivery key",
+    ] {
+        assert!(pending.contains(line), "{pending}");
+    }
+    assert!(!pending.contains("payload not shown"), "{pending}");
+
+    let path = producer.join(".fiber/service/resources.sqlite");
+    let store = fiber_queue::Store::open(path.clone()).unwrap();
+    let consumer = store
+        .namespace("dev")
+        .subscribe("reports", Duration::from_secs(60))
+        .unwrap();
+    let delivery = consumer.claim().await.unwrap().unwrap();
+    let leased = inspect_stdout(&producer, &args).await;
+    assert!(leased.contains("Status: leased"), "{leased}");
+    assert!(leased.contains("Attempts: 1"), "{leased}");
+
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE queue_jobs SET lease_until_ms = 0 WHERE id = ?1",
+            [&id],
+        )
+        .unwrap();
+    let retry = inspect_stdout(&producer, &args).await;
+    assert!(retry.contains("Status: ready to retry"), "{retry}");
+    assert!(retry.contains("Attempts: 1"), "{retry}");
+    assert_eq!(delivery.ack().await, Err(fiber_queue::Error::LeaseLost));
+    let retry_delivery = consumer.claim().await.unwrap().unwrap();
+    assert_eq!(retry_delivery.attempt(), 2);
+    retry_delivery.ack().await.unwrap();
+
+    let foreign_id = store
+        .namespace("other")
+        .enqueue("reports".into(), vec![])
+        .await
+        .unwrap();
+    for unknown in [&id, &foreign_id] {
+        let missing = inspect_command(&producer, &["job", unknown]).await;
+        assert!(!missing.status.success());
+        let diagnostic = String::from_utf8_lossy(&missing.stderr);
+        assert!(
+            diagnostic.contains("No outstanding queue job"),
+            "{diagnostic}"
+        );
+        assert!(
+            diagnostic.contains("acknowledged jobs are removed"),
+            "{diagnostic}"
+        );
+    }
+}
+
+async fn inspect_stdout(project: &Path, args: &[&str]) -> String {
+    let output = inspect_command(project, args).await;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+async fn inspect_command(project: &Path, args: &[&str]) -> Output {
+    timeout(
+        Duration::from_secs(5),
+        Command::new(env!("CARGO_BIN_EXE_fiber"))
+            .current_dir(project)
+            .arg("inspect")
+            .args(args)
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .expect("timed out inspecting the local deployment")
+    .unwrap()
+}
+
+fn logging_project(dir: &Path, path: &str) {
+    fs::write(
+        dir.join("fiber.toml"),
+        MANIFEST
+            .replace("kv_workflow.wasm", "http_logging.wasm")
+            .replace("/message", path),
+    )
+    .unwrap();
+    fs::copy(
+        guest_component("http_logging.wasm"),
+        dir.join("http_logging.wasm"),
+    )
+    .unwrap();
 }
 
 fn reports_project(root: &Path) -> (PathBuf, PathBuf) {
@@ -393,21 +813,40 @@ async fn start(project: &Path) -> (Child, SocketAddr) {
     start_command(dev_command(project)).await
 }
 
-async fn start_command(mut command: Command) -> (Child, SocketAddr) {
+async fn start_command(command: Command) -> (Child, SocketAddr) {
+    let (child, address, _) = start_with_banner(command).await;
+    (child, address)
+}
+
+async fn start_with_banner(mut command: Command) -> (Child, SocketAddr, String) {
     let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
-    let mut stdout = BufReader::new(child.stdout.as_mut().unwrap());
-    let mut line = String::new();
-    timeout(Duration::from_secs(15), stdout.read_line(&mut line))
-        .await
-        .expect("timed out starting fiber dev")
-        .unwrap();
-    let address = line
-        .trim()
-        .strip_prefix("fiber dev listening on http://")
+    let mut lines = BufReader::new(child.stdout.as_mut().unwrap()).lines();
+    let banner = timeout(Duration::from_secs(15), async {
+        let mut banner = String::new();
+        let mut in_workflows = false;
+        loop {
+            let line = lines
+                .next_line()
+                .await
+                .unwrap()
+                .expect("fiber dev closed stdout during startup");
+            if in_workflows && line.trim().is_empty() {
+                break banner;
+            }
+            in_workflows |= line.trim_start().starts_with("Workflow ");
+            banner.push_str(&line);
+            banner.push('\n');
+        }
+    })
+    .await
+    .expect("timed out starting fiber dev");
+    let address = banner
+        .lines()
+        .find_map(|line| line.trim_start().strip_prefix("Local: http://"))
         .expect("fiber dev did not report a listen address")
         .parse()
         .unwrap();
-    (child, address)
+    (child, address, banner)
 }
 
 async fn request(address: SocketAddr, method: &str, path: &str, body: &str) -> (u16, String) {

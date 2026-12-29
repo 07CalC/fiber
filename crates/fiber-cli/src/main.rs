@@ -7,22 +7,32 @@ use tokio::net::TcpListener;
 
 mod dev;
 mod init;
+mod inspect;
 mod manifest;
 
 const USAGE: &str = "Usage: fiber <command>\n\
                      \n\
-                     fiber init [directory]          Create a Rust workflow namespace.\n\
-                     fiber dev [--listen <address>]  Run a local workflow or namespace.";
+                     fiber init [directory]  Create a Rust workflow namespace.\n\
+                     fiber dev [options]     Run a local workflow or namespace.\n\
+                     fiber inspect [job ID]  Inspect deployed workflows or a local queue job.";
 
 const INIT_USAGE: &str = "Usage: fiber init [directory]\n\
                           \n\
                           Create a Rust workflow namespace in the given directory.\n\
                           Defaults to the current directory.";
 
-const DEV_USAGE: &str = "Usage: fiber dev [--listen <address>]\n\
+const DEV_USAGE: &str = "Usage: fiber dev [--listen <address>] [--verbose]\n\
                      \n\
                      Run the workflow or namespace declared in ./fiber.toml.\n\
-                     The default listen address is 127.0.0.1:3000.";
+                     \n\
+                     --listen <address>  Listen address (default: 127.0.0.1:3000).\n\
+                     --verbose           Show full invocation details.";
+
+const INSPECT_USAGE: &str = "Usage: fiber inspect [job <id>]\n\
+                         \n\
+                         Run from the directory where you started fiber dev.\n\
+                         With no arguments, list workflows in the last successful deployment.\n\
+                         Use fiber inspect job <id> to look up an outstanding queue job.";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -38,37 +48,54 @@ async fn main() -> Result<()> {
         ["init"] => init::run(Path::new("."))?,
         ["init", directory] if !directory.starts_with('-') => init::run(Path::new(directory))?,
         ["init", ..] => bail!("{INIT_USAGE}"),
-        ["dev"] => serve_dev(SocketAddr::from(([127, 0, 0, 1], 3000))).await?,
-        ["dev", "--listen", address] => {
-            let address = address
-                .parse()
-                .with_context(|| format!("Invalid listen address '{address}'"))?;
-            serve_dev(address).await?;
+        ["dev", options @ ..] => run_dev(options).await?,
+        ["inspect", "--help" | "-h"] | ["inspect", "job", "--help" | "-h"] => {
+            println!("{INSPECT_USAGE}");
         }
-        ["dev", ..] => bail!("{DEV_USAGE}"),
+        ["inspect"] => inspect::run(None).await?,
+        ["inspect", "job", id] if !id.starts_with('-') && !id.is_empty() => {
+            inspect::run(Some(id)).await?;
+        }
+        ["inspect", ..] => bail!("{INSPECT_USAGE}"),
         _ => bail!("{USAGE}"),
     }
     Ok(())
 }
 
-async fn serve_dev(address: SocketAddr) -> Result<()> {
+async fn run_dev(mut options: &[&str]) -> Result<()> {
+    let mut address = None;
+    let mut verbose = false;
+    while !options.is_empty() {
+        match options {
+            ["--listen", value, rest @ ..] if address.is_none() && !value.starts_with('-') => {
+                address = Some(
+                    value
+                        .parse()
+                        .with_context(|| format!("Invalid listen address '{value}'"))?,
+                );
+                options = rest;
+            }
+            ["--verbose", rest @ ..] if !verbose => {
+                verbose = true;
+                options = rest;
+            }
+            _ => bail!("{DEV_USAGE}"),
+        }
+    }
+    let address = address.unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 3000)));
     let project = env::current_dir().context("Could not determine the project directory")?;
     let listener = TcpListener::bind(address)
         .await
         .with_context(|| format!("Could not listen on {address}"))?;
-    let (service, deployment) = dev::load(project).await?;
+    let (service, deployment) = dev::load(project, verbose).await?;
 
-    let address = listener.local_addr()?;
-    println!("fiber dev listening on http://{address}");
-    println!("Namespace: {}", deployment.namespace);
-    for route in &deployment.routes {
-        println!("Workflow: http://{address}{route}");
-    }
-    println!("State: {}", deployment.state_directory.display());
+    deployment
+        .print_banner(listener.local_addr()?)
+        .context("Could not print the dev startup banner")?;
     service
         .serve(listener, async {
             if let Err(error) = tokio::signal::ctrl_c().await {
-                eprintln!("Could not listen for shutdown: {error}");
+                eprintln!("[fiber]: Could not listen for shutdown: {error}");
             }
         })
         .await

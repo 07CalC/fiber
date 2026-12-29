@@ -1,7 +1,12 @@
-# fiberd
+# fiberd: original design draft
 
-**Status: design draft.** `fiberd` is the planned long-running service that
-hosts Fiber workflows. It owns routing, triggers, and workflow resources.
+**Historical design draft.** This document predates the current implementation.
+For supported triggers, resource behavior, and how to run the daemon, see the
+[`fiberd` guide](../crates/fiberd/README.md). For local projects, see the
+[`fiber dev` guide](../crates/fiber-cli/README.md). Some proposals remain
+unimplemented, including a deployment control plane and secret resolution.
+
+The daemon owns routing, triggers, and workflow resources.
 [`fiber-runtime`](../crates/fiber-runtime/README.md) remains responsible for
 running one WASI component with the configuration it receives.
 

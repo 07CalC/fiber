@@ -24,7 +24,8 @@ cat "{{workflow_root}}/report-worker/files/$job_id.txt"
 ```
 
 The request returns as soon as the job is queued. If the file isn't there yet,
-give the worker a moment and run `cat` again.
+run `fiber inspect job "$job_id"` to see whether the job is still in the queue.
+Use `fiber inspect` to see deployed workflows and the workers' output directories.
 
 ## Make it your own
 

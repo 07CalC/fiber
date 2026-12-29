@@ -48,6 +48,19 @@ pub struct Workflow {
     pub events_enabled: bool,
 }
 
+/// The trigger selected by a deployed workflow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkflowTrigger<'a> {
+    /// Exact HTTP route path.
+    Http(&'a str),
+    /// UTC cron expression.
+    Cron(&'a str),
+    /// Namespace queue delivery key.
+    Queue(&'a str),
+    /// Namespace event name.
+    Event(&'a str),
+}
+
 pub(crate) struct CronWorkflow {
     pub workflow: Workflow,
     pub expression: String,
@@ -127,10 +140,29 @@ impl Registry {
     }
 
     pub(crate) fn workflows(&self) -> impl Iterator<Item = &Workflow> {
-        self.http_workflows()
-            .chain(self.cron.iter().map(|entry| &entry.workflow))
-            .chain(self.queue.iter().map(|entry| &entry.workflow))
-            .chain(self.events.iter().map(|entry| &entry.workflow))
+        self.deployments().map(|(workflow, _)| workflow)
+    }
+
+    /// Iterate over the deployed workflows and their triggers in unspecified order.
+    pub fn deployments(&self) -> impl Iterator<Item = (&Workflow, WorkflowTrigger<'_>)> {
+        self.routes
+            .iter()
+            .map(|(path, workflow)| (workflow, WorkflowTrigger::Http(path)))
+            .chain(
+                self.cron
+                    .iter()
+                    .map(|entry| (&entry.workflow, WorkflowTrigger::Cron(&entry.expression))),
+            )
+            .chain(
+                self.queue
+                    .iter()
+                    .map(|entry| (&entry.workflow, WorkflowTrigger::Queue(&entry.key))),
+            )
+            .chain(
+                self.events
+                    .iter()
+                    .map(|entry| (&entry.workflow, WorkflowTrigger::Event(&entry.name))),
+            )
     }
 
     /// Resolve the exact URI path. The caller passes the path without a query.

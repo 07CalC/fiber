@@ -28,13 +28,14 @@ const CHUNK_BYTES: usize = 4096;
 pub struct Logger {
     sender: mpsc::Sender<Command>,
     files: bool,
-    summarize_http: bool,
+    dev_console: bool,
     active: Arc<Semaphore>,
 }
 
 enum Command {
     Start(Arc<Run>, Entry, Option<oneshot::Sender<io::Result<()>>>),
     Write(Option<Arc<Run>>, Entry),
+    GuestOutput(Arc<Run>, Stream, Vec<u8>),
     Finish(Arc<Run>, Entry),
     HttpAccess {
         method: String,
@@ -55,17 +56,30 @@ impl Logger {
         Self::spawn(Sink::Console)
     }
 
-    /// Start a stderr writer with concise HTTP access lines. Detailed HTTP
-    /// invocation records and guest output are suppressed in this mode.
+    /// Start a stderr writer with concise runtime messages and guest output.
     ///
     /// # Errors
     ///
     /// Returns an I/O error if the writer thread cannot be started.
     pub fn dev_console() -> io::Result<Self> {
+        Self::development_console(false)
+    }
+
+    /// Start a stderr writer with the same output as [`Self::dev_console`],
+    /// plus detailed invocation diagnostics.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error if the writer thread cannot be started.
+    pub fn verbose_dev_console() -> io::Result<Self> {
+        Self::development_console(true)
+    }
+
+    fn development_console(verbose: bool) -> io::Result<Self> {
         let color = io::stderr().is_terminal()
             && std::env::var_os("NO_COLOR").is_none()
             && std::env::var_os("TERM").as_deref() != Some("dumb".as_ref());
-        Self::spawn(Sink::DevConsole { color })
+        Self::spawn(Sink::dev_console(color, verbose))
     }
 
     /// Open the service log and create the directory for per-invocation files.
@@ -79,7 +93,7 @@ impl Logger {
 
     fn spawn(mut sink: Sink) -> io::Result<Self> {
         let files = matches!(sink, Sink::Files { .. });
-        let summarize_http = matches!(sink, Sink::DevConsole { .. });
+        let dev_console = matches!(sink, Sink::DevConsole(_));
         let (sender, mut receiver) = mpsc::channel(QUEUE_CAPACITY);
         thread::Builder::new()
             .name("fiber-logs".into())
@@ -98,6 +112,11 @@ impl Logger {
                         Command::Write(run, entry) => {
                             if let Err(error) = sink.write(run.as_deref(), &entry) {
                                 sink.report_failure(run.as_deref(), &error);
+                            }
+                        }
+                        Command::GuestOutput(run, stream, bytes) => {
+                            if let Err(error) = sink.guest_output(&run, stream, &bytes) {
+                                sink.report_failure(Some(&run), &error);
                             }
                         }
                         Command::Finish(run, entry) => {
@@ -124,21 +143,21 @@ impl Logger {
         Ok(Self {
             sender,
             files,
-            summarize_http,
+            dev_console,
             active: Arc::new(Semaphore::new(QUEUE_CAPACITY / 2)),
         })
     }
 
-    /// Whether the sink expects HTTP access summaries rather than invocation details.
+    /// Whether the sink expects HTTP access summaries.
     pub fn summarizes_http(&self) -> bool {
-        self.summarize_http
+        self.dev_console
     }
 
     /// Queue a concise HTTP access line if this is a development console.
     ///
     /// Pass the path without query parameters. This can wait for writer capacity.
     pub async fn http_access(&self, method: String, path: String, status: u16, elapsed: Duration) {
-        if self.summarize_http
+        if self.dev_console
             && self
                 .sender
                 .send(Command::HttpAccess {
@@ -150,7 +169,7 @@ impl Logger {
                 .await
                 .is_err()
         {
-            eprintln!("Log writer unavailable: HTTP request");
+            eprintln!("[fiber]: Log writer unavailable: HTTP request");
         }
     }
 
@@ -161,7 +180,8 @@ impl Logger {
     pub async fn service(&self, event: &'static str, fields: Value) {
         let entry = Entry::new("service", event, fields);
         if self.sender.send(Command::Write(None, entry)).await.is_err() {
-            eprintln!("Log writer unavailable: {event}");
+            let prefix = if self.dev_console { "[fiber]: " } else { "" };
+            eprintln!("{prefix}Log writer unavailable: {event}");
         }
     }
 
@@ -178,8 +198,6 @@ impl Logger {
         // Reserve space for completion even when the guest fills the queue.
         let finish = self.sender.clone().reserve_owned().await.map_err(closed)?;
         let start = self.sender.reserve().await.map_err(closed)?;
-        let capture_output =
-            !(self.summarize_http && matches!(context.trigger, Trigger::Http { .. }));
         let run = Arc::new(Run::new(context));
         let entry = Entry::new("runtime", "invocation_started", json!(&run.context.trigger));
         let (ready, started) = oneshot::channel();
@@ -193,7 +211,7 @@ impl Logger {
                 sender: self.sender.clone(),
                 run,
                 budget: Arc::new(Mutex::new(Budget::default())),
-                capture: capture_output,
+                dev_console: self.dev_console,
             },
             started: Instant::now(),
             finish: Some(finish),
@@ -293,7 +311,7 @@ pub struct Output {
     sender: mpsc::Sender<Command>,
     run: Arc<Run>,
     budget: Arc<Mutex<Budget>>,
-    capture: bool,
+    dev_console: bool,
 }
 
 impl Output {
@@ -302,9 +320,6 @@ impl Output {
     /// Output after completion is ignored. If the output budget or writer
     /// queue is exhausted, dropped bytes are counted in the completion record.
     pub fn write(&self, stream: Stream, bytes: &[u8]) {
-        if !self.capture {
-            return;
-        }
         let mut budget = self
             .budget
             .lock()
@@ -327,14 +342,19 @@ impl Output {
             budget.records += 1;
             budget.bytes += len;
             let chunk = &remaining[..len];
-            let fields = match std::str::from_utf8(chunk) {
-                Ok(text) => json!({"text": text}),
-                Err(_) => json!({"bytes": chunk}),
+            let command = if self.dev_console {
+                Command::GuestOutput(self.run.clone(), stream, chunk.to_vec())
+            } else {
+                let fields = match std::str::from_utf8(chunk) {
+                    Ok(text) => json!({"text": text}),
+                    Err(_) => json!({"bytes": chunk}),
+                };
+                Command::Write(
+                    Some(self.run.clone()),
+                    Entry::new(stream.source(), "guest_output", fields),
+                )
             };
-            permit.send(Command::Write(
-                Some(self.run.clone()),
-                Entry::new(stream.source(), "guest_output", fields),
-            ));
+            permit.send(command);
             remaining = &remaining[len..];
         }
         budget.dropped = budget.dropped.saturating_add(remaining.len());

@@ -11,8 +11,11 @@ queue::export!(QueueWorkflow);
 impl Guest for QueueWorkflow {
     fn run(delivery: Job) -> Result<(), ()> {
         delivery.renew().map_err(|_| ())?;
+        let id = delivery.id();
         // Overwrite the same file if this job is delivered again.
-        fs::write(format!("/{}.txt", delivery.id()), delivery.payload()).map_err(|_| ())?;
-        delivery.ack().map_err(|_| ())
+        fs::write(format!("/{id}.txt"), delivery.payload()).map_err(|_| ())?;
+        delivery.ack().map_err(|_| ())?;
+        println!("Saved report {id}");
+        Ok(())
     }
 }

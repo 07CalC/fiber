@@ -5,10 +5,28 @@ process, running either a standalone workflow or a whole namespace. It never
 looks in parent directories. It listens on `127.0.0.1:3000` by default; override the address with
 `--listen 127.0.0.1:8080`. Press Ctrl-C to stop it.
 
-HTTP requests get one console line, such as `GET /message 4ms`. In a terminal
-the method and duration are colored by response status. The startup URL is
-printed on stdout; request summaries go to stderr. Detailed HTTP invocation
-records and guest output are available in the [production logs](../fiber-log/README.md).
+The startup banner shows the bound URL, namespace, and each workflow's
+trigger and enabled permissions.
+
+Runtime messages use `[fiber]:`. HTTP requests get an access line, and queue,
+cron, and event runs get a line when the handler finishes. When a guest writes
+to stdout or stderr, Fiber announces the invocation before showing its output.
+Guest lines stream as they arrive, prefixed with the workflow ID:
+
+```text
+[fiber]: QUEUE reports/report-worker key="reports" job=6d3a5751467e41cc9c4abc00e82bb408 attempt=1 started
+[report-worker]: Saved report 6d3a5751467e41cc9c4abc00e82bb408
+[fiber]: QUEUE reports/report-worker key="reports" job=6d3a5751467e41cc9c4abc00e82bb408 attempt=1 handler ok 5ms
+[fiber]: GET /message 4ms
+```
+
+Queue `handler ok` means the handler returned successfully. Use `fiber inspect job`
+with the job ID to see if the job is still outstanding. In a terminal, Fiber
+uses bright white for information and guest stdout, yellow for warnings, and red for
+errors and guest stderr. Set `NO_COLOR` to disable colors. The startup banner
+goes to stdout; the combined log stream goes to stderr. Run `fiber dev --verbose` to
+also see full invocation records, including invocation IDs and runtime errors.
+See [`fiber-log`](../fiber-log/README.md) for production log locations and output limits.
 
 ## Start a project
 
@@ -132,6 +150,28 @@ The HTTP workflow enqueues the report. The queue worker writes
 the printed project directory and acknowledges the job. To run only the HTTP
 workflow, start `fiber dev` from `workflows/submit-report` on a free port. It
 will accept jobs into its own local queue without starting a worker.
+
+## Inspect a local deployment
+
+From the directory where you started `fiber dev`, run:
+
+```sh
+fiber inspect
+fiber inspect job "$job_id"
+```
+
+`fiber inspect` lists each deployed workflow's revision, trigger, enabled
+permissions, and host directory mounted at guest `/`. It reads the last
+successful deployment, even if the manifests have changed or `fiber dev` has
+stopped.
+
+`fiber inspect job` looks up an outstanding queue job in that deployment's
+namespace. It shows the delivery key, attempt count, and which workflow is
+configured to consume it. `pending` means it has never been claimed; `leased`
+means a delivery attempt still holds the job; `ready to retry` means the lease
+expired and a consumer can claim it again. Acknowledgement removes the job, so
+a missing ID does not tell you whether it completed. Inspection works while
+`fiber dev` runs and does not change the deployment or queue.
 
 ## Local state
 

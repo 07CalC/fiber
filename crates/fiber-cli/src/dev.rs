@@ -1,3 +1,5 @@
+mod banner;
+
 use std::{
     fs::{self, File},
     io::ErrorKind,
@@ -12,25 +14,39 @@ use tempfile::NamedTempFile;
 
 use crate::manifest::{LOCAL_NAMESPACE, Project, Trigger, WorkflowManifest};
 
+const STATE_DIRECTORY: &str = ".fiber";
+const SERVICE_DIRECTORY: &str = "service";
+const MASTER_DATABASE: &str = "master.sqlite";
+
 const CREATE_DATABASE: OpenFlags = OpenFlags::SQLITE_OPEN_CREATE
     .union(OpenFlags::SQLITE_OPEN_READ_WRITE)
     .union(OpenFlags::SQLITE_OPEN_NOFOLLOW);
 
 pub(crate) struct Deployment {
-    pub(crate) state_directory: PathBuf,
-    pub(crate) namespace: String,
-    pub(crate) routes: Vec<String>,
+    project: Project,
     // Keep other instances from replacing this project's deployment while serving.
     _lock: File,
 }
 
-pub(crate) async fn load(directory: PathBuf) -> Result<(Service, Deployment)> {
+pub(crate) fn master_database(project: &Path) -> PathBuf {
+    project
+        .join(STATE_DIRECTORY)
+        .join(SERVICE_DIRECTORY)
+        .join(MASTER_DATABASE)
+}
+
+pub(crate) async fn load(directory: PathBuf, verbose: bool) -> Result<(Service, Deployment)> {
+    let database = master_database(&directory);
     let (deployment, snapshot) = tokio::task::spawn_blocking(move || prepare(&directory))
         .await
         .context("Dev project setup task failed")??;
-    let service = Service::load_with_logger(snapshot.path(), Logger::dev_console()?).await?;
+    let logger = if verbose {
+        Logger::verbose_dev_console()?
+    } else {
+        Logger::dev_console()?
+    };
+    let service = Service::load_with_logger(snapshot.path(), logger).await?;
 
-    let database = deployment.state_directory.join("service/master.sqlite");
     tokio::task::spawn_blocking(move || {
         snapshot
             .persist(&database)
@@ -43,7 +59,7 @@ pub(crate) async fn load(directory: PathBuf) -> Result<(Service, Deployment)> {
 
 fn prepare(directory: &Path) -> Result<(Deployment, NamedTempFile)> {
     let project = Project::load(directory)?;
-    let state_directory = directory.join(".fiber");
+    let state_directory = directory.join(STATE_DIRECTORY);
     ensure_directory(&state_directory)?;
     let lock = File::options()
         .write(true)
@@ -55,7 +71,7 @@ fn prepare(directory: &Path) -> Result<(Deployment, NamedTempFile)> {
         "Could not lock .fiber; check whether fiber dev is already running in this project",
     )?;
 
-    let service_dir = state_directory.join("service");
+    let service_dir = state_directory.join(SERVICE_DIRECTORY);
     ensure_directory(&service_dir)?;
     // Keep the standalone layout for the existing local namespace.
     let workflows_dir = if project.namespace_id == LOCAL_NAMESPACE {
@@ -81,22 +97,16 @@ fn prepare(directory: &Path) -> Result<(Deployment, NamedTempFile)> {
                 service_dir.display()
             )
         })?;
-    let routes = write_deployment(snapshot.path(), &project, &workflows_dir)
+    write_deployment(snapshot.path(), &project, &workflows_dir)
         .context("Could not prepare the dev registry")?;
     let deployment = Deployment {
-        state_directory,
-        namespace: project.namespace_id,
-        routes,
+        project,
         _lock: lock,
     };
     Ok((deployment, snapshot))
 }
 
-fn write_deployment(
-    database: &Path,
-    project: &Project,
-    workflows_dir: &Path,
-) -> Result<Vec<String>> {
+fn write_deployment(database: &Path, project: &Project, workflows_dir: &Path) -> Result<()> {
     let mut connection = Connection::open_with_flags(database, CREATE_DATABASE)?;
     fiberd::migrate_master_database(&connection)?;
     connection.pragma_update(None, "foreign_keys", true)?;
@@ -106,14 +116,12 @@ fn write_deployment(
         "INSERT INTO namespaces (id, name) VALUES (?1, ?2)",
         params![project.namespace_id, project.namespace_name],
     )?;
-    let mut routes = Vec::new();
     for workflow in &project.workflows {
-        let route = write_workflow(&transaction, &project.namespace_id, workflows_dir, workflow)
+        write_workflow(&transaction, &project.namespace_id, workflows_dir, workflow)
             .with_context(|| format!("Could not deploy '{}'", workflow.path.display()))?;
-        routes.extend(route);
     }
     transaction.commit()?;
-    Ok(routes)
+    Ok(())
 }
 
 fn write_workflow(
@@ -121,7 +129,7 @@ fn write_workflow(
     namespace: &str,
     workflows_dir: &Path,
     manifest: &WorkflowManifest,
-) -> Result<Option<String>> {
+) -> Result<()> {
     let workflow_dir = workflows_dir.join(&manifest.id);
     let files_dir = workflow_dir.join("files");
     ensure_directory(&workflow_dir)?;
@@ -162,7 +170,7 @@ fn write_workflow(
             permissions.events,
         ],
     )?;
-    Ok(route.cloned())
+    Ok(())
 }
 
 fn ensure_directory(path: &Path) -> Result<()> {

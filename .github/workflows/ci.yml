@@ -1,0 +1,20 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install stable Rust and WASI target
+        run: rustup toolchain install stable --profile minimal --target wasm32-wasip2
+      - name: Run workspace tests and generated project smoke test
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: make test

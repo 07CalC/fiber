@@ -1,10 +1,11 @@
 # fiber-log
 
 `fiber-log` sends structured service and invocation records to a console or
-to JSON Lines files. `fiber dev` prints a short summary per HTTP request
-instead of individual HTTP invocation and guest records. The `fiberd` binary puts
-`logs/service.jsonl` and `logs/invocations/<invocation-id>.jsonl` beside its
-master database.
+to JSON Lines files. `fiber dev` sends runtime summaries and guest stdout and
+stderr to the terminal's stderr. `[fiber]:` labels runtime messages, and
+`[workflow-id]:` labels guest output. `fiber dev --verbose` adds detailed
+invocation records. The `fiberd` binary writes `logs/service.jsonl` and
+`logs/invocations/<invocation-id>.jsonl` beside its master database.
 
 Each invocation file starts with `invocation_started`. It identifies the
 namespace, workflow, revision, and trigger, with trigger-specific context:

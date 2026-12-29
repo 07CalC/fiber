@@ -1,10 +1,32 @@
 use std::time::Duration;
 
-use fiber_queue::{Error, Store};
+use fiber_queue::{Error, Store, inspect_job};
 use rusqlite::Connection;
 use tempdir::TempDir;
 
 const LEASE: Duration = Duration::from_secs(30);
+
+#[test]
+fn inspecting_an_unused_queue_does_not_initialize_it() {
+    let dir = TempDir::new("fiber_queue_inspect_missing").unwrap();
+    let path = dir.path().join("resources.sqlite");
+    assert!(inspect_job(&path, "alpha", "unknown").unwrap().is_none());
+    assert!(!path.exists());
+
+    let connection = Connection::open(&path).unwrap();
+    connection
+        .execute("CREATE TABLE other_resources (value TEXT)", [])
+        .unwrap();
+    assert!(inspect_job(&path, "alpha", "unknown").unwrap().is_none());
+    let schema_changes: u32 = connection
+        .query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name = 'queue_jobs'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(schema_changes, 0);
+}
 
 #[tokio::test]
 async fn persists_pending_jobs_and_scopes_claims_to_namespace_and_key() {

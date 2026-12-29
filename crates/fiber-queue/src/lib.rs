@@ -3,7 +3,7 @@
 //! Async queue operations require Tokio and use its blocking pool for SQLite.
 
 use std::{
-    fmt,
+    fmt, fs, io,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -57,6 +57,87 @@ impl From<rusqlite::Error> for Error {
             _ => Self::Unavailable,
         }
     }
+}
+
+/// A snapshot of an outstanding queue job without its payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobInfo {
+    /// The key used to select a consumer in the namespace.
+    pub key: String,
+    /// Number of times the job has been claimed, initially zero.
+    pub attempt: u64,
+    /// Delivery state at the time of the read.
+    pub state: JobState,
+}
+
+/// A delivery state inferred from the current job record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobState {
+    /// The job has never been claimed.
+    Pending,
+    /// A delivery attempt still holds the lease.
+    Leased {
+        /// Time until the lease expires unless it is renewed or acknowledged first.
+        remaining: Duration,
+    },
+    /// The previous lease expired and a consumer can claim the job again.
+    ReadyToRetry,
+}
+
+/// Read an outstanding job by ID and namespace without initializing the queue
+/// or claiming the job. Call this on a blocking worker.
+///
+/// Returns `Ok(None)` if the database, queue table, or job does not exist.
+/// Acknowledged jobs are removed, so their IDs also return `Ok(None)`.
+///
+/// # Errors
+///
+/// Returns [`Error::Busy`] on lock contention or [`Error::Unavailable`] if the
+/// database could not be inspected.
+pub fn inspect_job(path: &Path, namespace_id: &str, id: &str) -> Result<Option<JobInfo>, Error> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(Error::Unavailable),
+    }
+    let connection = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    connection.busy_timeout(BUSY_TIMEOUT)?;
+    let has_queue: bool = connection.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'queue_jobs')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_queue {
+        return Ok(None);
+    }
+    connection
+        .query_row(
+            "SELECT delivery_key, attempt,
+                    lease_until_ms - CAST(unixepoch('subsec') * 1000 AS INTEGER)
+             FROM queue_jobs WHERE namespace_id = ?1 AND id = ?2",
+            params![namespace_id, id],
+            |row| {
+                let attempt: i64 = row.get(1)?;
+                let remaining_ms: i64 = row.get(2)?;
+                let state = match (remaining_ms, attempt) {
+                    (remaining_ms, _) if remaining_ms > 0 => JobState::Leased {
+                        remaining: Duration::from_millis(remaining_ms as u64),
+                    },
+                    (_, 0) => JobState::Pending,
+                    _ => JobState::ReadyToRetry,
+                };
+                Ok(JobInfo {
+                    key: row.get(0)?,
+                    attempt: attempt as u64,
+                    state,
+                })
+            },
+        )
+        .optional()
+        .map_err(Error::from)
 }
 
 /// The daemon-owned service database containing durable jobs.

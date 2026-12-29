@@ -59,6 +59,25 @@ pub(crate) struct Permissions {
     pub(crate) events: bool,
 }
 
+impl Permissions {
+    pub(crate) fn label(&self) -> String {
+        let enabled: Vec<_> = [
+            ("sqlite", self.sqlite),
+            ("kv", self.kv),
+            ("queue", self.queue),
+            ("events", self.events),
+        ]
+        .into_iter()
+        .filter_map(|(name, enabled)| enabled.then_some(name))
+        .collect();
+        if enabled.is_empty() {
+            "none".into()
+        } else {
+            enabled.join(", ")
+        }
+    }
+}
+
 impl Project {
     pub(crate) fn load(directory: &Path) -> Result<Self> {
         let directory = directory.canonicalize()?;
