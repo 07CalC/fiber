@@ -4,8 +4,7 @@
 the runtime from the guest side. They give hosts concrete examples for checking
 what a guest sees and how it interacts with WASI.
 
-Build the binaries using the guest build command in the
-[root quickstart](../../README.md#get-started). Cargo places the `.wasm` files
+Build the components with `make guests` from the workspace root. Cargo places the `.wasm` files
 under `target/wasm32-wasip2/release/`.
 
 | Binary | What it demonstrates |
@@ -13,7 +12,7 @@ under `target/wasm32-wasip2/release/`.
 | [`fs_read`](src/bin/fs_read.rs) | Reads a mounted file and optionally checks it against expected text. |
 | [`fs_write`](src/bin/fs_write.rs) | Writes supplied text to a path on a writable mount. |
 | [`exit_code`](src/bin/exit_code.rs) | Exercises explicit guest exit through Rust's WASI adapter. |
-| [`trap`](src/bin/trap.rs) | A placeholder used by the CLI demo; it currently returns normally. |
+| [`trap`](src/bin/trap.rs) | A minimal command component that returns normally. |
 | [`http_workflow`](src/http_workflow.rs) | A standard WASI HTTP component that reads the namespace's `LABEL` and `/message.txt` and includes the incoming method, target, and body in its response. Build it with `make guests` and run it through the [fiberd prototype](../fiberd/README.md#run-the-http-prototype). |
 | [`sqlite_workflow`](examples/sqlite_workflow.rs) | A WASI HTTP counter using the Fiber SQLite WIT interface. Build it with `make guests` and run it with a [deployed workflow database](../fiberd/README.md#try-the-sqlite-workflow). |
 | [`kv_workflow`](examples/kv_workflow.rs) | A WASI HTTP guest that writes, reads, and deletes a value through the Fiber KV WIT interface. Build it with `make guests` and run it on a [KV-enabled workflow](../fiberd/README.md#try-the-kv-workflow). |
@@ -23,6 +22,5 @@ under `target/wasm32-wasip2/release/`.
 | [`event_publisher`](examples/event_publisher.rs) | An HTTP guest that publishes its POST body as a named event and returns the event ID. |
 | [`event_workflow`](examples/event_workflow.rs) | An event subscriber that writes the payload to a file named by event ID. See the [fiberd event demo](../fiberd/README.md#try-a-durable-event-workflow). |
 
-The demo CLI runs only `trap`. To try the others, load their components
-through [`fiber-runtime`](../fiber-runtime/README.md) with the relevant
-execution settings.
+Run the KV guest through the [`fiber dev` quickstart](../fiber-cli/README.md#try-it-with-curl)
+or load the command components through [`fiber-runtime`](../fiber-runtime/README.md).

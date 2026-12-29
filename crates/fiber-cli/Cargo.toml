@@ -3,5 +3,19 @@ name = "fiber-cli"
 version = "0.1.0"
 edition = "2024"
 
+[[bin]]
+name = "fiber"
+path = "src/main.rs"
+
 [dependencies]
-fiber-runtime.workspace = true
+anyhow.workspace = true
+fiberd = { path = "../fiberd" }
+http.workspace = true
+rusqlite.workspace = true
+serde = { version = "1", features = ["derive"] }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal"] }
+toml = "1"
+
+[dev-dependencies]
+tempdir.workspace = true
+tokio = { workspace = true, features = ["io-util", "process", "time"] }

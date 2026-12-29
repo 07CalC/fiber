@@ -1,0 +1,11 @@
+schema_version = 1
+id = "message"
+revision = "dev"
+component = "kv_workflow.wasm"
+
+[trigger]
+type = "http"
+path = "/message"
+
+[permissions]
+kv = true

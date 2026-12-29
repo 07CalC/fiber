@@ -4,6 +4,5 @@
 type today is [`fiber_core::Workflow`](src/workflow.rs), which has two `String`
 fields: `id` and `name`.
 
-The type represents a workflow's identity and display name. It does not define
-steps or execute them, and the current CLI demo calls
-[`fiber-runtime`](../fiber-runtime/README.md) directly.
+The type represents a workflow's identity and display name. Workflow execution
+is handled by [`fiber-runtime`](../fiber-runtime/README.md).

@@ -31,6 +31,9 @@ is not part of the HTTP prototype.
 Apply any missing migrations in order before loading an existing master
 database. The registry loader does not run migrations.
 
+For local development, [`fiber dev`](../fiber-cli/README.md) sets up and
+migrates a project-local database and starts the service for you.
+
 ## Run the HTTP prototype
 
 From the workspace root, build the guest and seed a temporary deployment with
