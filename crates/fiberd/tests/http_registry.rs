@@ -1,27 +1,15 @@
 use std::path::Path;
 
-use fiberd::HttpRegistry;
+use fiberd::{HttpRegistry, migrate_master_database};
 use rusqlite::{Connection, ErrorCode};
 use tempdir::TempDir;
 
 const SCHEMA: &str = include_str!("../migrations/0001_http_registry.sql");
-const NAMESPACE_NAMES: &str = include_str!("../migrations/0002_namespace_names.sql");
-const WORKFLOW_SQLITE: &str = include_str!("../migrations/0003_workflow_sqlite.sql");
-const WORKFLOW_KV: &str = include_str!("../migrations/0004_workflow_kv.sql");
-const WORKFLOW_CRON: &str = include_str!("../migrations/0005_cron_workflows.sql");
-const WORKFLOW_QUEUE: &str = include_str!("../migrations/0006_queue_workflows.sql");
-const WORKFLOW_EVENTS: &str = include_str!("../migrations/0007_event_workflows.sql");
 const DEPLOYMENTS: &str = include_str!("fixtures/deployed_http.sql");
 
 fn seed(path: &Path) -> Connection {
     let connection = Connection::open(path).unwrap();
-    connection.execute_batch(SCHEMA).unwrap();
-    connection.execute_batch(NAMESPACE_NAMES).unwrap();
-    connection.execute_batch(WORKFLOW_SQLITE).unwrap();
-    connection.execute_batch(WORKFLOW_KV).unwrap();
-    connection.execute_batch(WORKFLOW_CRON).unwrap();
-    connection.execute_batch(WORKFLOW_QUEUE).unwrap();
-    connection.execute_batch(WORKFLOW_EVENTS).unwrap();
+    migrate_master_database(&connection).unwrap();
     connection.execute_batch(DEPLOYMENTS).unwrap();
     connection
 }
@@ -87,12 +75,7 @@ async fn adding_namespace_names_preserves_deployed_state() {
         )
         .unwrap();
 
-    connection.execute_batch(NAMESPACE_NAMES).unwrap();
-    connection.execute_batch(WORKFLOW_SQLITE).unwrap();
-    connection.execute_batch(WORKFLOW_KV).unwrap();
-    connection.execute_batch(WORKFLOW_CRON).unwrap();
-    connection.execute_batch(WORKFLOW_QUEUE).unwrap();
-    connection.execute_batch(WORKFLOW_EVENTS).unwrap();
+    migrate_master_database(&connection).unwrap();
     let registry = HttpRegistry::load(&database_path).await.unwrap();
     let route = registry.resolve("/alpha").unwrap();
 

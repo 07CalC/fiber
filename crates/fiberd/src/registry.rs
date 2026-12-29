@@ -6,7 +6,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags};
 
-const SCHEMA_VERSION: i64 = 7;
+use crate::migrations::SCHEMA_VERSION;
 
 /// A deployed namespace identified by a stable ID and a display name.
 pub struct Namespace {
