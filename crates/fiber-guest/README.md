@@ -4,6 +4,9 @@
 the runtime from the guest side. They give hosts concrete examples for checking
 what a guest sees and how it interacts with WASI.
 
+The workflow examples use [`fiber-sdk`](../fiber-sdk/README.md) for Rust
+types, functions, and handler exports.
+
 Build the components with `make guests` from the workspace root. Cargo places the `.wasm` files
 under `target/wasm32-wasip2/release/`.
 

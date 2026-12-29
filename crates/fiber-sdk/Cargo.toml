@@ -1,0 +1,9 @@
+[package]
+name = "fiber-sdk"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+wasip2 = "2.0.2"
+wit-bindgen = { version = "0.63.0", default-features = false, features = ["macros", "realloc", "std"] }

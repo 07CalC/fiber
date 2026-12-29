@@ -7,7 +7,8 @@ project, with its state in `./.fiber/`.
 
 ## Get started
 
-Follow the [HTTP quickstart](crates/fiber-cli/README.md#try-it-with-curl)
+Write your own workflow with the [Rust SDK](crates/fiber-sdk/README.md#write-a-workflow),
+or follow the [HTTP quickstart](crates/fiber-cli/README.md#try-it-with-curl)
 to start one workflow with `fiber dev`, or try the
 [reports namespace](crates/fiber-cli/README.md#try-the-reports-namespace)
 to run an HTTP producer and queue worker together.
@@ -16,6 +17,7 @@ to run an HTTP producer and queue worker together.
 
 | Crate | Start here if you want to… |
 | --- | --- |
+| [`fiber-sdk`](crates/fiber-sdk/README.md) | Write a Rust workflow using Fiber's guest types and functions. |
 | [`fiber-runtime`](crates/fiber-runtime/README.md) | Embed Fiber in a Rust application or configure what a guest can access. |
 | [`fiber-cli`](crates/fiber-cli/README.md) | Run a workflow locally with `fiber dev`. |
 | [`fiberd`](crates/fiberd/README.md) | Serve deployed workflows from a master database. |

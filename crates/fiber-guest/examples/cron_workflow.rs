@@ -2,16 +2,11 @@
 
 use std::{env, fs::OpenOptions, io::Write};
 
-wit_bindgen::generate!({
-    path: "../../wit/fiber-cron",
-    world: "workflow-cron",
-});
-
-use exports::fiber::cron::handler::{Context, Guest};
+use fiber_sdk::cron::{self, Context, Guest};
 
 struct CronWorkflow;
 
-export!(CronWorkflow);
+cron::export!(CronWorkflow);
 
 impl Guest for CronWorkflow {
     fn run(trigger: Context) -> Result<(), ()> {

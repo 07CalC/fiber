@@ -1,8 +1,14 @@
+//! The standard WASI HTTP handler, request and response types, and a text response helper.
+
 use std::io::Write;
 
-use wasip2::http::types::{ErrorCode, Fields, OutgoingBody, OutgoingResponse, ResponseOutparam};
+pub use wasip2::exports::http::incoming_handler::Guest;
+pub use wasip2::http::{proxy::export, types::*};
+pub use wasip2::io::streams::StreamError;
 
-pub(super) fn respond(out: ResponseOutparam, status: u16, message: &[u8]) {
+/// Send a buffered `text/plain; charset=utf-8` response.
+/// For custom headers or streaming, use the exported WASI HTTP types directly.
+pub fn respond(out: ResponseOutparam, status: u16, message: &[u8]) {
     let Ok((response, body)) = make_response(status) else {
         ResponseOutparam::set(out, Err(ErrorCode::InternalError(None)));
         return;

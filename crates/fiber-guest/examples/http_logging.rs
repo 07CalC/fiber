@@ -2,17 +2,11 @@
 
 use std::io::{self, Write};
 
-use wasip2::{
-    exports::http::incoming_handler::Guest,
-    http::types::{IncomingRequest, ResponseOutparam},
-};
-
-#[path = "../src/http_response.rs"]
-mod http_response;
+use fiber_sdk::http::{self, Guest, IncomingRequest, ResponseOutparam};
 
 struct LoggingWorkflow;
 
-wasip2::http::proxy::export!(LoggingWorkflow);
+http::export!(LoggingWorkflow);
 
 impl Guest for LoggingWorkflow {
     fn handle(request: IncomingRequest, out: ResponseOutparam) {
@@ -28,6 +22,6 @@ impl Guest for LoggingWorkflow {
             "/noisy" => io::stdout().write_all(&vec![b'x'; 80 * 1024]).unwrap(),
             _ => {}
         }
-        http_response::respond(out, 200, b"OK\n");
+        http::respond(out, 200, b"OK\n");
     }
 }

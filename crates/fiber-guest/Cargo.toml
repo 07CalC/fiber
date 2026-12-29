@@ -9,8 +9,7 @@ path = "src/http_workflow.rs"
 crate-type = ["cdylib"]
 
 [target.'cfg(target_os = "wasi")'.dependencies]
-wasip2 = "2.0.2"
-wit-bindgen = { version = "0.63.0", default-features = false, features = ["macros", "realloc", "std"] }
+fiber-sdk.workspace = true
 
 [[example]]
 name = "sqlite_workflow"

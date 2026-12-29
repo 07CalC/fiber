@@ -2,17 +2,11 @@
 
 use std::fs;
 
-wit_bindgen::generate!({
-    path: "../../wit/fiber-queue",
-    world: "workflow-queue",
-});
-
-use exports::fiber::queue::handler::Guest;
-use fiber::queue::queue::Job;
+use fiber_sdk::queue::{self, Guest, Job};
 
 struct QueueWorkflow;
 
-export!(QueueWorkflow);
+queue::export!(QueueWorkflow);
 
 impl Guest for QueueWorkflow {
     fn run(delivery: Job) -> Result<(), ()> {

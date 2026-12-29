@@ -2,17 +2,11 @@
 
 use std::{env, fs};
 
-use wasip2::{
-    exports::http::incoming_handler::Guest,
-    http::types::{IncomingRequest, ResponseOutparam},
-    io::streams::StreamError,
-};
-
-mod http_response;
+use fiber_sdk::http::{self, Guest, IncomingRequest, ResponseOutparam, StreamError};
 
 struct Workflow;
 
-wasip2::http::proxy::export!(Workflow);
+http::export!(Workflow);
 
 impl Guest for Workflow {
     fn handle(request: IncomingRequest, out: ResponseOutparam) {
@@ -21,7 +15,7 @@ impl Guest for Workflow {
             Err(()) => (500, b"Could not read workflow input\n".to_vec()),
         };
 
-        http_response::respond(out, status, &message);
+        http::respond(out, status, &message);
     }
 }
 

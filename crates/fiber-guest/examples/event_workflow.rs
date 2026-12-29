@@ -2,17 +2,11 @@
 
 use std::fs;
 
-wit_bindgen::generate!({
-    path: "../../wit/fiber-events",
-    world: "workflow-event",
-});
-
-use exports::fiber::events::handler::Guest;
-use fiber::events::events::Event;
+use fiber_sdk::events::{self, Event, Guest};
 
 struct EventWorkflow;
 
-export!(EventWorkflow);
+events::export!(EventWorkflow);
 
 impl Guest for EventWorkflow {
     fn run(event: Event) -> Result<(), ()> {

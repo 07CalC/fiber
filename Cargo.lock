@@ -528,8 +528,7 @@ dependencies = [
 name = "fiber-guest"
 version = "0.1.0"
 dependencies = [
- "wasip2",
- "wit-bindgen 0.63.0",
+ "fiber-sdk",
 ]
 
 [[package]]
@@ -593,6 +592,14 @@ dependencies = [
  "wasmtime",
  "wasmtime-wasi",
  "wasmtime-wasi-http",
+]
+
+[[package]]
+name = "fiber-sdk"
+version = "0.1.0"
+dependencies = [
+ "wasip2",
+ "wit-bindgen 0.63.0",
 ]
 
 [[package]]

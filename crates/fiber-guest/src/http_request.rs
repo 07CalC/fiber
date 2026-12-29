@@ -1,6 +1,6 @@
 use std::io::Read;
 
-use wasip2::http::types::IncomingRequest;
+use fiber_sdk::http::IncomingRequest;
 
 pub(super) fn read_bounded_body(request: &IncomingRequest, limit: u64) -> Result<Vec<u8>, ()> {
     let body = request.consume()?;

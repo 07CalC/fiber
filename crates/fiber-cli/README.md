@@ -37,6 +37,8 @@ Restart `fiber dev` in the same directory and the message is still there.
 
 ## Workflow manifest
 
+To write your own Rust workflow, start with the [Rust SDK quickstart](../fiber-sdk/README.md#write-a-workflow).
+
 The [example manifest](../../examples/http/fiber.toml) declares one workflow
 and runs by itself when `fiber dev` starts in its directory.
 Set `schema_version = 1`, `id`, `revision`, and `component`. IDs can contain
