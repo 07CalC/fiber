@@ -1,6 +1,7 @@
 use std::{env, net::SocketAddr};
 
 use anyhow::{Context, Result, bail};
+use fiber_log::Logger;
 use fiberd::Service;
 use tokio::net::TcpListener;
 
@@ -38,7 +39,7 @@ async fn main() -> Result<()> {
     let deployment = tokio::task::spawn_blocking(move || dev::prepare(&project))
         .await
         .context("Dev project setup task failed")??;
-    let service = Service::load(&deployment.database).await?;
+    let service = Service::load_with_logger(&deployment.database, Logger::dev_console()?).await?;
 
     let address = listener.local_addr()?;
     println!("fiber dev listening on http://{address}");

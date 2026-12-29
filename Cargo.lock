@@ -485,6 +485,7 @@ name = "fiber-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "fiber-log",
  "fiberd",
  "http",
  "rusqlite",

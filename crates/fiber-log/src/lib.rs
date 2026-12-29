@@ -4,11 +4,11 @@ mod record;
 mod sink;
 
 use std::{
-    io,
+    io::{self, IsTerminal},
     path::Path,
     sync::{Arc, Mutex},
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use serde_json::{Value, json};
@@ -28,6 +28,7 @@ const CHUNK_BYTES: usize = 4096;
 pub struct Logger {
     sender: mpsc::Sender<Command>,
     files: bool,
+    summarize_http: bool,
     active: Arc<Semaphore>,
 }
 
@@ -35,6 +36,12 @@ enum Command {
     Start(Arc<Run>, Entry, Option<oneshot::Sender<io::Result<()>>>),
     Write(Option<Arc<Run>>, Entry),
     Finish(Arc<Run>, Entry),
+    HttpAccess {
+        method: String,
+        path: String,
+        status: u16,
+        elapsed: Duration,
+    },
     Flush(oneshot::Sender<()>),
 }
 
@@ -43,13 +50,21 @@ impl Logger {
         Self::spawn(Sink::Console)
     }
 
+    pub fn dev_console() -> io::Result<Self> {
+        let color = io::stderr().is_terminal()
+            && std::env::var_os("NO_COLOR").is_none()
+            && std::env::var_os("TERM").as_deref() != Some("dumb".as_ref());
+        Self::spawn(Sink::DevConsole { color })
+    }
+
     /// Open the service log and create the directory for per-invocation files.
     pub fn files(directory: &Path) -> io::Result<Self> {
         Self::spawn(Sink::files(directory)?)
     }
 
     fn spawn(mut sink: Sink) -> io::Result<Self> {
-        let files = !matches!(sink, Sink::Console);
+        let files = matches!(sink, Sink::Files { .. });
+        let summarize_http = matches!(sink, Sink::DevConsole { .. });
         let (sender, mut receiver) = mpsc::channel(QUEUE_CAPACITY);
         thread::Builder::new()
             .name("fiber-logs".into())
@@ -75,6 +90,16 @@ impl Logger {
                                 sink.report_failure(Some(&run), &error);
                             }
                         }
+                        Command::HttpAccess {
+                            method,
+                            path,
+                            status,
+                            elapsed,
+                        } => {
+                            if let Err(error) = sink.http_access(&method, &path, status, elapsed) {
+                                sink.report_failure(None, &error);
+                            }
+                        }
                         Command::Flush(done) => {
                             let _ = done.send(());
                         }
@@ -84,8 +109,30 @@ impl Logger {
         Ok(Self {
             sender,
             files,
+            summarize_http,
             active: Arc::new(Semaphore::new(QUEUE_CAPACITY / 2)),
         })
+    }
+
+    pub fn summarizes_http(&self) -> bool {
+        self.summarize_http
+    }
+
+    pub async fn http_access(&self, method: String, path: String, status: u16, elapsed: Duration) {
+        if self.summarize_http
+            && self
+                .sender
+                .send(Command::HttpAccess {
+                    method,
+                    path,
+                    status,
+                    elapsed,
+                })
+                .await
+                .is_err()
+        {
+            eprintln!("Log writer unavailable: HTTP request");
+        }
     }
 
     pub async fn service(&self, event: &'static str, fields: Value) {
@@ -101,6 +148,8 @@ impl Logger {
         // Reserve space for completion even when the guest fills the queue.
         let finish = self.sender.clone().reserve_owned().await.map_err(closed)?;
         let start = self.sender.reserve().await.map_err(closed)?;
+        let capture_output =
+            !(self.summarize_http && matches!(context.trigger, Trigger::Http { .. }));
         let run = Arc::new(Run::new(context));
         let entry = Entry::new("runtime", "invocation_started", json!(&run.context.trigger));
         let (ready, started) = oneshot::channel();
@@ -114,6 +163,7 @@ impl Logger {
                 sender: self.sender.clone(),
                 run,
                 budget: Arc::new(Mutex::new(Budget::default())),
+                capture: capture_output,
             },
             started: Instant::now(),
             finish: Some(finish),
@@ -203,10 +253,14 @@ pub struct Output {
     sender: mpsc::Sender<Command>,
     run: Arc<Run>,
     budget: Arc<Mutex<Budget>>,
+    capture: bool,
 }
 
 impl Output {
     pub fn write(&self, stream: Stream, bytes: &[u8]) {
+        if !self.capture {
+            return;
+        }
         let mut budget = self
             .budget
             .lock()

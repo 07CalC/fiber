@@ -4,10 +4,10 @@
 process. It listens on `127.0.0.1:3000` by default; override the address with
 `--listen 127.0.0.1:8080`. Press Ctrl-C to stop it.
 
-Service diagnostics, invocation context, guest stdout and stderr, and outcomes
-stream to the console. The startup URL is printed on stdout; logs are sent to
-stderr. See [`fiber-log`](../fiber-log/README.md) for the fields and output
-limits.
+HTTP requests get one console line, such as `GET /message 4ms`. In a terminal
+the method and duration are colored by response status. The startup URL is
+printed on stdout; request summaries go to stderr. Detailed HTTP invocation
+records and guest output are available in the [production logs](../fiber-log/README.md).
 
 ## Try it with curl
 

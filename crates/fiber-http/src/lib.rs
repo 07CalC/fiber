@@ -8,7 +8,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use bytes::Bytes;
@@ -102,8 +102,17 @@ where
                     Err(error) => break Err(error),
                 };
                 let handler = handler.clone();
+                let logger = logger.clone();
                 connections.spawn(async move {
                     let service = service_fn(move |mut request: Request<RequestBody>| {
+                        let summary = logger.summarizes_http().then(|| {
+                            (
+                                logger.clone(),
+                                request.method().to_string(),
+                                request.uri().path().to_owned(),
+                                Instant::now(),
+                            )
+                        });
                         let deadline = RequestDeadline::default();
                         request.extensions_mut().insert(deadline.clone());
                         let response = handler(request);
@@ -119,6 +128,11 @@ where
                                     response
                                 }
                             };
+                            if let Some((logger, method, path, started)) = summary {
+                                logger
+                                    .http_access(method, path, response.status().as_u16(), started.elapsed())
+                                    .await;
+                            }
                             Ok::<_, Infallible>(response.map(Full::new))
                         }
                     });

@@ -60,7 +60,7 @@ async fn dev_serves_the_project_and_keeps_state_when_the_manifest_changes() {
 }
 
 #[tokio::test]
-async fn dev_logs_guest_output_and_request_context_to_the_console() {
+async fn dev_prints_only_the_method_path_and_duration_for_each_http_request() {
     let project = TempDir::new("fiber_dev_logs").unwrap();
     let dir = project.path();
     fs::write(
@@ -77,29 +77,23 @@ async fn dev_logs_guest_output_and_request_context_to_the_console() {
     command.stderr(Stdio::piped());
     let (mut child, address) = start_command(command).await;
     assert_eq!(
-        request(address, "POST", "/message?secret-query", "secret-body")
-            .await
-            .0,
+        request(address, "GET", "/message?secret-query", "").await.0,
         200
     );
+    assert_eq!(request(address, "GET", "/missing", "").await.0, 404);
     let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
-    let log = timeout(Duration::from_secs(5), async {
-        let mut log = String::new();
-        while let Some(line) = lines.next_line().await.unwrap() {
-            log.push_str(&line);
-            if line.contains("invocation_finished") {
-                break;
-            }
-        }
-        log
-    })
-    .await
-    .unwrap();
-    assert!(log.contains("invocation_started") && log.contains("\"path\":\"/message\""));
-    assert!(log.contains("guest_stdout") && log.contains("handling"));
-    assert!(log.contains("guest_stderr") && log.contains("diagnostic"));
-    assert!(log.contains("invocation_finished") && log.contains("\"http_status\":200"));
-    assert!(!log.contains("secret-"));
+    for path in ["/message", "/missing"] {
+        let line = timeout(Duration::from_secs(5), lines.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let duration = line
+            .strip_prefix(&format!("GET {path} "))
+            .and_then(|value| value.strip_suffix("ms"))
+            .unwrap_or_else(|| panic!("unexpected dev log line: {line}"));
+        assert!(duration.parse::<u64>().is_ok(), "{line}");
+    }
     assert!(!dir.join(".fiber/service/logs").exists());
 }
 

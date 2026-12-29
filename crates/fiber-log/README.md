@@ -1,7 +1,8 @@
 # fiber-log
 
 `fiber-log` sends structured service and invocation records to a console or
-to JSON Lines files. `fiber dev` uses the console; the `fiberd` binary puts
+to JSON Lines files. `fiber dev` prints a short summary per HTTP request
+instead of individual HTTP invocation and guest records. The `fiberd` binary puts
 `logs/service.jsonl` and `logs/invocations/<invocation-id>.jsonl` beside its
 master database.
 
