@@ -1,0 +1,11 @@
+schema_version = 1
+id = "submit-report"
+revision = "dev"
+component = "queue_producer.wasm"
+
+[trigger]
+type = "http"
+path = "/reports"
+
+[permissions]
+queue = true

@@ -11,10 +11,15 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpStream,
     process::{Child, Command},
-    time::timeout,
+    time::{sleep, timeout},
 };
 
 const MANIFEST: &str = include_str!("../../../examples/http/fiber.toml");
+const REPORTS: &str = include_str!("../../../examples/reports/fiber.toml");
+const SUBMIT_REPORT: &str =
+    include_str!("../../../examples/reports/workflows/submit-report/fiber.toml");
+const REPORT_WORKER: &str =
+    include_str!("../../../examples/reports/workflows/report-worker/fiber.toml");
 
 #[tokio::test]
 async fn dev_serves_the_project_and_keeps_state_when_the_manifest_changes() {
@@ -60,6 +65,125 @@ async fn dev_serves_the_project_and_keeps_state_when_the_manifest_changes() {
 }
 
 #[tokio::test]
+async fn dev_runs_the_same_manifest_in_a_namespace_and_on_its_own() {
+    let project = TempDir::new("fiber_dev_namespace").unwrap();
+    let root = project.path();
+    let (producer, worker) = reports_project(root);
+    let files = root.join(".fiber/namespaces/reports/workflows/report-worker/files");
+
+    let (mut namespace, address) = start(root).await;
+    let first_id = submit_report(address, "namespace report").await;
+    assert_eq!(report_output(&files, &first_id).await, "namespace report");
+
+    let (mut standalone, address) = start(&producer).await;
+    let standalone_id = submit_report(address, "standalone report").await;
+    assert_eq!(pending_namespace(&producer, &standalone_id), "dev");
+    assert!(!files.join(format!("{standalone_id}.txt")).exists());
+    let registry =
+        rusqlite::Connection::open(producer.join(".fiber/service/master.sqlite")).unwrap();
+    let workflow_count: u32 = registry
+        .query_row("SELECT count(*) FROM workflows", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(workflow_count, 1);
+    standalone.kill().await.unwrap();
+    namespace.kill().await.unwrap();
+
+    // Removing a manifest undeploys its worker, but does not remove its files.
+    fs::remove_file(worker.join("fiber.toml")).unwrap();
+    let (mut namespace, address) = start(root).await;
+    let pending_id = submit_report(address, "report after restart").await;
+    assert_eq!(pending_namespace(root, &pending_id), "reports");
+    namespace.kill().await.unwrap();
+
+    fs::write(worker.join("fiber.toml"), REPORT_WORKER).unwrap();
+    let (_namespace, _) = start(root).await;
+    assert_eq!(
+        report_output(&files, &pending_id).await,
+        "report after restart"
+    );
+    assert_eq!(report_output(&files, &first_id).await, "namespace report");
+}
+
+#[tokio::test]
+async fn dev_rejects_conflicts_before_creating_namespace_state() {
+    let project = TempDir::new("fiber_dev_namespace_conflicts").unwrap();
+    let root = project.path();
+    let _ = reports_project(root);
+    let duplicate = root.join("workflows/duplicate");
+    fs::create_dir(&duplicate).unwrap();
+    fs::copy(
+        guest_component("queue_producer.wasm"),
+        duplicate.join("queue_producer.wasm"),
+    )
+    .unwrap();
+    fs::copy(
+        guest_component("queue_workflow.wasm"),
+        duplicate.join("queue_workflow.wasm"),
+    )
+    .unwrap();
+
+    for (manifest, kind, original_directory) in [
+        (SUBMIT_REPORT.to_owned(), "workflow ID", "submit-report"),
+        (
+            SUBMIT_REPORT.replace("id = \"submit-report\"", "id = \"other\""),
+            "HTTP path",
+            "submit-report",
+        ),
+        (
+            REPORT_WORKER.replace("id = \"report-worker\"", "id = \"other\""),
+            "queue key",
+            "report-worker",
+        ),
+    ] {
+        fs::write(duplicate.join("fiber.toml"), manifest).unwrap();
+        let error = dev_error(root).await;
+        assert!(error.contains(&format!("Duplicate {kind}")), "{error}");
+        for directory in ["duplicate", original_directory] {
+            let path = Path::new(directory).join("fiber.toml");
+            assert!(error.contains(path.to_str().unwrap()), "{error}");
+        }
+        assert!(!root.join(".fiber").exists());
+    }
+}
+
+#[tokio::test]
+async fn dev_preserves_the_previous_registry_when_a_namespace_cannot_start() {
+    let project = TempDir::new("fiber_dev_namespace_invalid").unwrap();
+    let root = project.path();
+    let (producer, worker) = reports_project(root);
+    let (mut namespace, _) = start(root).await;
+    namespace.kill().await.unwrap();
+    let service = root.join(".fiber/service");
+    let master = service.join("master.sqlite");
+    let previous = fs::read(&master).unwrap();
+
+    fs::write(
+        producer.join("fiber.toml"),
+        SUBMIT_REPORT.replace("/reports", "/updated"),
+    )
+    .unwrap();
+    // An HTTP component cannot serve as a queue handler.
+    fs::copy(
+        guest_component("queue_producer.wasm"),
+        worker.join("queue_workflow.wasm"),
+    )
+    .unwrap();
+    let error = dev_error(root).await;
+    assert!(
+        error.contains("Unable to prepare queue workflow 'reports/report-worker'"),
+        "{error}"
+    );
+    assert_eq!(fs::read(master).unwrap(), previous);
+    assert!(fs::read_dir(service).unwrap().all(|entry| {
+        !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".master-")
+    }));
+}
+
+#[tokio::test]
 async fn dev_prints_only_the_method_path_and_duration_for_each_http_request() {
     let project = TempDir::new("fiber_dev_logs").unwrap();
     let dir = project.path();
@@ -102,12 +226,75 @@ async fn dev_reports_a_missing_component_before_provisioning_state() {
     let project = TempDir::new("fiber_dev_missing_component").unwrap();
     fs::write(project.path().join("fiber.toml"), MANIFEST).unwrap();
 
-    let command = dev_command(project.path()).output().await.unwrap();
-    assert!(!command.status.success());
-    let error = String::from_utf8_lossy(&command.stderr);
+    let error = dev_error(project.path()).await;
     assert!(error.contains("kv_workflow.wasm"), "{error}");
     assert!(error.contains("build it first"), "{error}");
     assert!(!project.path().join(".fiber").exists());
+}
+
+fn reports_project(root: &Path) -> (PathBuf, PathBuf) {
+    let producer = root.join("workflows/submit-report");
+    let worker = root.join("workflows/report-worker");
+    fs::create_dir_all(&producer).unwrap();
+    fs::create_dir(&worker).unwrap();
+    fs::write(root.join("fiber.toml"), REPORTS).unwrap();
+    fs::write(producer.join("fiber.toml"), SUBMIT_REPORT).unwrap();
+    fs::write(worker.join("fiber.toml"), REPORT_WORKER).unwrap();
+    fs::copy(
+        guest_component("queue_producer.wasm"),
+        producer.join("queue_producer.wasm"),
+    )
+    .unwrap();
+    fs::copy(
+        guest_component("queue_workflow.wasm"),
+        worker.join("queue_workflow.wasm"),
+    )
+    .unwrap();
+    (producer, worker)
+}
+
+async fn submit_report(address: SocketAddr, payload: &str) -> String {
+    let (status, id) = request(address, "POST", "/reports", payload).await;
+    assert_eq!(status, 202);
+    id.trim().to_owned()
+}
+
+async fn report_output(files: &Path, id: &str) -> String {
+    let path = files.join(format!("{id}.txt"));
+    timeout(Duration::from_secs(10), async {
+        loop {
+            match fs::read_to_string(&path) {
+                Ok(contents) if !contents.is_empty() => return contents,
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => panic!("could not read '{}': {error}", path.display()),
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("timed out waiting for the queued report")
+}
+
+fn pending_namespace(directory: &Path, job_id: &str) -> String {
+    let path = directory.join(".fiber/service/resources.sqlite");
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .query_row(
+            "SELECT namespace_id FROM queue_jobs WHERE id = ?1",
+            [job_id],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+async fn dev_error(project: &Path) -> String {
+    let command = timeout(Duration::from_secs(10), dev_command(project).output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!command.status.success());
+    String::from_utf8(command.stderr).unwrap()
 }
 
 fn dev_command(project: &Path) -> Command {

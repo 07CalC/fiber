@@ -8,7 +8,9 @@ project, with its state in `./.fiber/`.
 ## Get started
 
 Follow the [HTTP quickstart](crates/fiber-cli/README.md#try-it-with-curl)
-to start a local workflow with `fiber dev` and send requests with `curl`.
+to start one workflow with `fiber dev`, or try the
+[reports namespace](crates/fiber-cli/README.md#try-the-reports-namespace)
+to run an HTTP producer and queue worker together.
 
 ## Crates
 

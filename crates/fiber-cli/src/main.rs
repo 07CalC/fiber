@@ -1,8 +1,6 @@
 use std::{env, net::SocketAddr};
 
 use anyhow::{Context, Result, bail};
-use fiber_log::Logger;
-use fiberd::Service;
 use tokio::net::TcpListener;
 
 mod dev;
@@ -10,7 +8,7 @@ mod manifest;
 
 const USAGE: &str = "Usage: fiber dev [--listen <address>]\n\
                      \n\
-                     Start a local fiberd service for ./fiber.toml.\n\
+                     Run the workflow or namespace declared in ./fiber.toml.\n\
                      The default listen address is 127.0.0.1:3000.";
 
 #[tokio::main]
@@ -36,14 +34,12 @@ async fn main() -> Result<()> {
     let listener = TcpListener::bind(address)
         .await
         .with_context(|| format!("Could not listen on {address}"))?;
-    let deployment = tokio::task::spawn_blocking(move || dev::prepare(&project))
-        .await
-        .context("Dev project setup task failed")??;
-    let service = Service::load_with_logger(&deployment.database, Logger::dev_console()?).await?;
+    let (service, deployment) = dev::load(project).await?;
 
     let address = listener.local_addr()?;
     println!("fiber dev listening on http://{address}");
-    if let Some(route) = &deployment.route {
+    println!("Namespace: {}", deployment.namespace);
+    for route in &deployment.routes {
         println!("Workflow: http://{address}{route}");
     }
     println!("State: {}", deployment.state_directory.display());

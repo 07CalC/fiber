@@ -14,6 +14,7 @@ fiberd = { path = "../fiberd" }
 http.workspace = true
 rusqlite.workspace = true
 serde = { version = "1", features = ["derive"] }
+tempfile = "3"
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal"] }
 toml = "1"
 

@@ -1,0 +1,8 @@
+schema_version = 1
+id = "report-worker"
+revision = "dev"
+component = "queue_workflow.wasm"
+
+[trigger]
+type = "queue"
+key = "reports"
