@@ -1,32 +1,51 @@
 package fiber:sqlite@0.1.0;
 
+/// Parameterized SQL against the current workflow's database.
 interface database {
+    /// A bound parameter or a column value.
     variant value {
+        /// SQL NULL.
         null,
+        /// A signed 64-bit integer.
         integer(s64),
+        /// A double-precision number.
         real(f64),
+        /// UTF-8 text.
         text(string),
+        /// Binary data.
         blob(list<u8>),
     }
 
+    /// Rows and column metadata from a read-only statement.
     record query-result {
+        /// Column names in SQL order.
         columns: list<string>,
+        /// Each row has one value per column, in the same order.
         rows: list<list<value>>,
     }
 
+    /// A validation, policy, or database failure.
     enum error {
+        /// The workflow has not been granted SQLite access.
         not-enabled,
+        /// The workflow's database policy disallows the operation.
         denied,
+        /// The statement, parameters, or data are invalid for this operation.
         invalid-statement,
+        /// The database is temporarily locked.
         busy,
+        /// The operation exceeded a size, result, or time limit.
         limit-exceeded,
+        /// The database could not be opened or accessed.
         unavailable,
     }
 
     /// Execute one parameterized statement that does not return rows.
+    /// Returns its affected-row count.
     execute: func(sql: string, parameters: list<value>) -> result<u64, error>;
 
-    /// Run one read-only statement with a bounded result.
+    /// Run one read-only statement with a bounded result of up to 1024 rows
+    /// and approximately 1 MiB of column names and values.
     query: func(sql: string, parameters: list<value>) -> result<query-result, error>;
 }
 

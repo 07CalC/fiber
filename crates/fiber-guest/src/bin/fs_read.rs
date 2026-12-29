@@ -1,8 +1,10 @@
+//! A WASI command that reads a mounted file and optionally checks its contents.
+
 fn main() -> Result<(), String> {
     let mut args = std::env::args();
     let path = args
         .next()
-        .expect("Please provide a file path as an argument.");
+        .ok_or("Please provide a file path as an argument.")?;
     let expected = args.next();
 
     match std::fs::read_to_string(&path) {

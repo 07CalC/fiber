@@ -1,12 +1,14 @@
+//! A WASI command that writes supplied text to a mounted file.
+
 fn main() -> Result<(), String> {
     let mut args = std::env::args();
     let path = args
         .next()
-        .expect("Please provide a file path as an argument.");
+        .ok_or("Please provide a file path as an argument.")?;
 
     let content = args
         .next()
-        .expect("Please provide content to write to the file as an argument.");
+        .ok_or("Please provide content to write to the file as an argument.")?;
 
     match std::fs::write(&path, content) {
         Ok(_) => {

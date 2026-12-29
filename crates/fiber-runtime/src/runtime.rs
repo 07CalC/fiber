@@ -18,6 +18,9 @@ use wasmtime_wasi::p2::bindings::sync::Command;
 pub struct CompiledComponent(component::Component);
 
 /// Compiles and executes WASI commands with an independent store for each run.
+///
+/// These methods are synchronous. In an async application, run them on a
+/// blocking worker.
 pub struct Runtime {
     engine: Engine,
     linker: component::Linker<ComponentRunState>,
@@ -25,6 +28,12 @@ pub struct Runtime {
 }
 
 impl Runtime {
+    /// Set up a command engine, linker, and epoch worker.
+    ///
+    /// # Errors
+    ///
+    /// Returns an initialization error if any of those components cannot be
+    /// initialized.
     pub fn new() -> Result<Self, RuntimeError> {
         let engine = build_engine()
             .map_err(|error| RuntimeError::from_backend(RuntimeErrorStage::Initialize, error))?;
@@ -41,6 +50,11 @@ impl Runtime {
     }
 
     /// Load and compile a WebAssembly component from a file.
+    ///
+    /// # Errors
+    ///
+    /// Returns a compile error if the file cannot be read or is not a valid
+    /// component. The command export and imports are checked on instantiation.
     pub fn compile(&self, path: impl AsRef<Path>) -> Result<CompiledComponent, RuntimeError> {
         component::Component::from_file(&self.engine, path)
             .map(CompiledComponent)
@@ -48,6 +62,10 @@ impl Runtime {
     }
 
     /// Compile a WebAssembly component from binary or text-format bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns a compile error if the bytes do not describe a valid component.
     pub fn compile_bytes(
         &self,
         bytes: impl AsRef<[u8]>,
@@ -58,6 +76,12 @@ impl Runtime {
     }
 
     /// Run a component compiled by this runtime with a fresh execution environment.
+    ///
+    /// # Errors
+    ///
+    /// Returns a runtime error for host failures, including an incompatible
+    /// component or a directory mount that cannot be opened. Guest exits, traps,
+    /// and limit exhaustion are reported in [`ExecutionResult::status`].
     pub fn execute(
         &self,
         component: &CompiledComponent,

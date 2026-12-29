@@ -4,38 +4,64 @@ use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
 
+/// The workflow identity and trigger attached to an invocation log.
 #[derive(Debug)]
 pub struct Context {
+    /// Stable namespace ID.
     pub namespace: String,
+    /// Stable workflow ID within the namespace.
     pub workflow: String,
+    /// Active revision of the component.
     pub revision: String,
+    /// What caused the invocation.
     pub trigger: Trigger,
 }
 
+/// Trigger context suitable for logs. Supply metadata instead of request or
+/// message payloads.
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Trigger {
+    /// Incoming request matched to an HTTP workflow.
     Http {
+        /// HTTP method.
         method: String,
+        /// Request path without its query string.
         path: String,
+        /// The workflow's matched route.
         route: String,
+        /// Size of the buffered request body.
         body_bytes: usize,
     },
+    /// A scheduled cron tick.
     Cron {
+        /// Deployed cron expression.
         expression: String,
+        /// Scheduled tick as Unix milliseconds.
         scheduled_at_unix_ms: i64,
     },
+    /// A leased queue delivery.
     Queue {
+        /// Delivery key used to select the consumer.
         key: String,
+        /// Stable job ID.
         job_id: String,
+        /// One-based lease attempt.
         attempt: u64,
+        /// Payload size in bytes.
         payload_bytes: usize,
     },
+    /// An event delivery for a subscriber.
     Event {
+        /// Exact event name used for the subscription.
         name: String,
+        /// Stable event ID.
         event_id: String,
+        /// One-based attempt for this subscriber.
         attempt: u32,
+        /// Time of publication as Unix milliseconds.
         published_at_unix_ms: i64,
+        /// Payload size in bytes.
         payload_bytes: usize,
     },
 }
@@ -51,9 +77,12 @@ impl Trigger {
     }
 }
 
+/// The guest stream that emitted an output chunk.
 #[derive(Clone, Copy, Debug)]
 pub enum Stream {
+    /// Standard output.
     Stdout,
+    /// Standard error.
     Stderr,
 }
 

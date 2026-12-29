@@ -46,10 +46,21 @@ enum Command {
 }
 
 impl Logger {
+    /// Start a writer that sends structured records to stderr.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error if the writer thread cannot be started.
     pub fn console() -> io::Result<Self> {
         Self::spawn(Sink::Console)
     }
 
+    /// Start a stderr writer with concise HTTP access lines. Detailed HTTP
+    /// invocation records and guest output are suppressed in this mode.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error if the writer thread cannot be started.
     pub fn dev_console() -> io::Result<Self> {
         let color = io::stderr().is_terminal()
             && std::env::var_os("NO_COLOR").is_none()
@@ -58,6 +69,10 @@ impl Logger {
     }
 
     /// Open the service log and create the directory for per-invocation files.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error if setup fails or the writer thread cannot be started.
     pub fn files(directory: &Path) -> io::Result<Self> {
         Self::spawn(Sink::files(directory)?)
     }
@@ -114,10 +129,14 @@ impl Logger {
         })
     }
 
+    /// Whether the sink expects HTTP access summaries rather than invocation details.
     pub fn summarizes_http(&self) -> bool {
         self.summarize_http
     }
 
+    /// Queue a concise HTTP access line if this is a development console.
+    ///
+    /// Pass the path without query parameters. This can wait for writer capacity.
     pub async fn http_access(&self, method: String, path: String, status: u16, elapsed: Duration) {
         if self.summarize_http
             && self
@@ -135,6 +154,10 @@ impl Logger {
         }
     }
 
+    /// Queue a service diagnostic with caller-supplied structured fields.
+    ///
+    /// This can wait for writer capacity. Sink failures are reported by the
+    /// writer rather than returned to the caller.
     pub async fn service(&self, event: &'static str, fields: Value) {
         let entry = Entry::new("service", event, fields);
         if self.sender.send(Command::Write(None, entry)).await.is_err() {
@@ -142,7 +165,14 @@ impl Logger {
         }
     }
 
-    /// In production, the start record must reach the file before the guest runs.
+    /// Begin an invocation and reserve space for its completion record.
+    ///
+    /// A file writer writes the start record before returning the handle.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error if the writer is unavailable or cannot open and
+    /// start the invocation file.
     pub async fn begin(&self, context: Context) -> io::Result<Invocation> {
         let active = self.active.clone().acquire_owned().await.map_err(closed)?;
         // Reserve space for completion even when the guest fills the queue.
@@ -179,6 +209,13 @@ impl Logger {
     }
 
     /// Wait for records already submitted to the writer, such as during shutdown.
+    ///
+    /// This is a queue barrier, not a disk sync. Individual write failures are
+    /// reported by the writer.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error if the writer cannot process the barrier.
     pub async fn flush(&self) -> io::Result<()> {
         let (done, drained) = oneshot::channel();
         self.sender
@@ -193,6 +230,7 @@ fn closed(_: impl std::fmt::Debug) -> io::Error {
     io::Error::new(io::ErrorKind::BrokenPipe, "log writer unavailable")
 }
 
+/// A live invocation log. Dropping it without finishing records cancellation.
 pub struct Invocation {
     output: Output,
     started: Instant,
@@ -201,10 +239,12 @@ pub struct Invocation {
 }
 
 impl Invocation {
+    /// Get the guest output sink for this invocation.
     pub fn output(&self) -> Output {
         self.output.clone()
     }
 
+    /// Submit the completion record and stop accepting guest output.
     pub fn finish(mut self, outcome: Value) {
         self.record_finish(outcome);
     }
@@ -257,6 +297,10 @@ pub struct Output {
 }
 
 impl Output {
+    /// Queue a stdout or stderr chunk without waiting for the writer.
+    ///
+    /// Output after completion is ignored. If the output budget or writer
+    /// queue is exhausted, dropped bytes are counted in the completion record.
     pub fn write(&self, stream: Stream, bytes: &[u8]) {
         if !self.capture {
             return;

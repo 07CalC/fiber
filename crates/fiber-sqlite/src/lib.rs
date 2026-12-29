@@ -19,27 +19,42 @@ const MAX_BYTES: i32 = 1024 * 1024;
 const MAX_ROWS: usize = 1024;
 const STATEMENT_TIMEOUT: Duration = Duration::from_millis(250);
 
+/// A parameter or result value in the workflow SQLite interface.
 #[derive(Debug, PartialEq)]
 pub enum Value {
+    /// SQL `NULL`.
     Null,
+    /// A signed 64-bit integer.
     Integer(i64),
+    /// A double-precision floating-point number.
     Real(f64),
+    /// UTF-8 text.
     Text(String),
+    /// Binary data.
     Blob(Vec<u8>),
 }
 
+/// Rows and column names from a read-only statement.
 #[derive(Debug)]
 pub struct QueryResult {
+    /// Result column names in SQL order.
     pub columns: Vec<String>,
+    /// Each row has one value per column, in the same order.
     pub rows: Vec<Vec<Value>>,
 }
 
+/// A statement, policy, or database failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
+    /// The workflow's SQLite policy denied the operation.
     Denied,
+    /// The SQL, bound parameters, or result could not be used by this API.
     InvalidStatement,
+    /// SQLite could not acquire a lock in time.
     Busy,
+    /// The statement exceeded a reported size, result, or time limit.
     LimitExceeded,
+    /// The database could not be opened or accessed reliably.
     Unavailable,
 }
 
@@ -63,9 +78,16 @@ impl From<rusqlite::Error> for Error {
             Some(ErrorCode::AuthorizationForStatementDenied) => Self::Denied,
             Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => Self::Busy,
             Some(ErrorCode::TooBig | ErrorCode::OperationInterrupted) => Self::LimitExceeded,
-            Some(ErrorCode::CannotOpen | ErrorCode::NotADatabase | ErrorCode::SystemIoFailure) => {
-                Self::Unavailable
-            }
+            Some(
+                ErrorCode::CannotOpen
+                | ErrorCode::NotADatabase
+                | ErrorCode::SystemIoFailure
+                | ErrorCode::DatabaseCorrupt
+                | ErrorCode::DiskFull
+                | ErrorCode::ReadOnly
+                | ErrorCode::PermissionDenied
+                | ErrorCode::OutOfMemory,
+            ) => Self::Unavailable,
             _ => Self::InvalidStatement,
         }
     }
@@ -78,10 +100,19 @@ pub struct Database {
 }
 
 impl Database {
+    /// Create a handle to an already provisioned SQLite file. The file is
+    /// opened on demand; this does not create a database.
     pub fn new(path: PathBuf) -> Self {
         Self { path }
     }
 
+    /// Run a parameterized statement that does not return rows and return its
+    /// affected-row count. Requires Tokio.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid parameters, unauthorized operations, or
+    /// storage or execution failures.
     pub async fn execute(&self, sql: String, parameters: Vec<Value>) -> Result<u64, Error> {
         self.run(sql, parameters, |connection, sql, parameters| {
             let mut statement = connection.prepare(sql)?;
@@ -94,6 +125,14 @@ impl Database {
         .await
     }
 
+    /// Run a read-only parameterized statement that returns rows. Results are
+    /// limited to 1024 rows and approximately 1 MiB of column names and values.
+    /// Requires Tokio.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid parameters, a non-read-only or unauthorized
+    /// statement, exceeded limits, or storage or execution failures.
     pub async fn query(&self, sql: String, parameters: Vec<Value>) -> Result<QueryResult, Error> {
         self.run(sql, parameters, |connection, sql, parameters| {
             let mut statement = connection.prepare(sql)?;

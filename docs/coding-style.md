@@ -89,7 +89,9 @@ own work is complete.
 ## Verification
 
 Run `cargo fmt --all -- --check`, Clippy for the affected crates, and the
-relevant tests. Use a temporary data directory and real SQLite databases for
+relevant tests. Check Rustdoc with
+`RUSTDOCFLAGS="-D missing-docs -D rustdoc::broken-intra-doc-links" cargo doc --workspace --no-deps`.
+Use a temporary data directory and real SQLite databases for
 storage tests. Exercise important boundaries through their normal entry points:
 an unmatched HTTP path never starts a guest, workflows in different
 namespaces cannot see each other's resources, and a stale queue delivery

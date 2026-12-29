@@ -5,24 +5,33 @@ use wasmtime_wasi::I32Exit;
 
 use crate::backend::MemoryLimitExceeded;
 
+/// The outcome and timing of one synchronous command invocation.
 #[derive(Debug, Clone)]
 pub struct ExecutionResult {
+    /// Guest outcome, independent of host setup errors.
     pub status: ExecutionStatus,
+    /// Time spent setting up and running the guest.
     pub metrics: ExecutionMetrics,
 }
 
+/// Guest outcomes recognized by the runtime.
 #[derive(Debug, Clone)]
 pub enum ExecutionStatus {
+    /// The guest entry point returned success.
     Success,
+    /// The guest entry point returned its failure result.
     Failed,
     /// The guest explicitly exited with this WASI exit code.
     Exited(i32),
+    /// The invocation reached its configured deadline.
     Timedout,
-
+    /// The invocation exhausted its WebAssembly fuel.
     FuelExceeded,
     /// A guest linear memory allocation or growth exceeded the configured limit.
     MemoryExceeded,
+    /// Indicates cancellation; dropping an async invocation does not return a status.
     Cancelled,
+    /// WebAssembly trapped, with a description of the cause.
     Trapped(String),
 }
 
@@ -49,8 +58,10 @@ pub(crate) fn status_from_error(error: Error) -> wasmtime::Result<ExecutionStatu
     }
 }
 
+/// Timings measured by the host for a command invocation.
 #[derive(Debug, Clone)]
 pub struct ExecutionMetrics {
+    /// Time spent instantiating the component.
     pub instantiation_time: Duration,
     /// Time spent running the WASI entry point, or zero if it was never called.
     pub execution_time: Duration,

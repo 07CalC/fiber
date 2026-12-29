@@ -1,3 +1,5 @@
+//! A WASI HTTP guest that echoes request data and workflow inputs.
+
 #![cfg(target_os = "wasi")]
 
 use std::{env, fs};

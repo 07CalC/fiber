@@ -10,7 +10,9 @@ use crate::migrations::SCHEMA_VERSION;
 
 /// A deployed namespace identified by a stable ID and a display name.
 pub struct Namespace {
+    /// Stable key used to scope workflows and resources.
     pub id: String,
+    /// Human-readable namespace name.
     pub name: String,
     environment: Vec<(String, String)>,
 }
@@ -24,15 +26,25 @@ impl Namespace {
 /// The active deployment and permissions for a workflow.
 #[derive(Clone)]
 pub struct Workflow {
+    /// Namespace that owns this deployment.
     pub namespace_id: String,
+    /// Workflow identity within its namespace.
     pub workflow_id: String,
+    /// Active revision recorded in the registry.
     pub revision: String,
+    /// Host path to the compiled WebAssembly component.
     pub component_path: PathBuf,
+    /// Host directory mounted as `/` in the guest.
     pub working_directory: PathBuf,
+    /// Host path to this workflow's SQLite database.
     pub database_path: PathBuf,
+    /// Whether the guest can use workflow SQLite.
     pub sqlite_enabled: bool,
+    /// Whether the guest can use its workflow's KV keyspace.
     pub kv_enabled: bool,
+    /// Whether the guest can enqueue jobs in its namespace.
     pub queue_enabled: bool,
+    /// Whether the guest can publish events in its namespace.
     pub events_enabled: bool,
 }
 
@@ -53,8 +65,11 @@ pub(crate) struct EventWorkflow {
 
 /// A route and its workflow's namespace and environment.
 pub struct ResolvedHttpWorkflow<'a> {
+    /// Active deployment for the matched path.
     pub workflow: &'a Workflow,
+    /// Namespace that owns the workflow.
     pub namespace: &'a Namespace,
+    /// Environment entries supplied to the guest by its namespace.
     pub environment: &'a [(String, String)],
 }
 
@@ -69,6 +84,13 @@ pub struct Registry {
 
 impl Registry {
     /// Load an existing master database off Tokio's async workers.
+    ///
+    /// This does not migrate the database or open the deployed components.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the registry cannot be read or contains an
+    /// unsupported schema version or invalid deployment records.
     pub async fn load(database_path: impl AsRef<Path>) -> Result<Self> {
         let database_path = database_path.as_ref().to_owned();
         tokio::task::spawn_blocking(move || {

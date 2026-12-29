@@ -1,4 +1,6 @@
 //! Durable, namespace-scoped event fan-out.
+//!
+//! Async operations require Tokio and use its blocking pool for SQLite.
 
 use std::{
     collections::HashMap,
@@ -19,12 +21,18 @@ const BUSY_TIMEOUT: Duration = Duration::from_millis(250);
 const OPEN_FLAGS: OpenFlags =
     OpenFlags::SQLITE_OPEN_READ_WRITE.union(OpenFlags::SQLITE_OPEN_NOFOLLOW);
 
+/// An event validation, lease, or storage failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
+    /// The event name is empty or longer than 128 UTF-8 bytes.
     InvalidName,
+    /// The payload exceeds 64 KiB.
     PayloadTooLarge,
+    /// The delivery is expired, superseded, or already settled.
     LeaseLost,
+    /// SQLite could not acquire a lock in time.
     Busy,
+    /// The database could not be opened or the operation could not complete.
     Unavailable,
 }
 
@@ -59,6 +67,10 @@ pub struct Store {
 
 impl Store {
     /// Initialize the event tables. Call this on a blocking worker.
+    ///
+    /// # Errors
+    ///
+    /// Returns a storage error if the database cannot be opened or initialized.
     pub fn open(path: PathBuf) -> Result<Self, Error> {
         let connection =
             Connection::open_with_flags(&path, OPEN_FLAGS | OpenFlags::SQLITE_OPEN_CREATE)?;
@@ -69,6 +81,9 @@ impl Store {
     }
 
     /// Bind a publisher to a daemon-selected namespace and subscription snapshot.
+    ///
+    /// `subscriptions` maps exact event names to workflow IDs. Each workflow
+    /// receives at most one delivery for a published event.
     pub fn publisher(
         &self,
         namespace: &str,
@@ -82,6 +97,10 @@ impl Store {
     }
 
     /// Read deliveries for one deployed workflow and its exact event name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidName`] if the event name is outside its supported length.
     pub fn subscribe(
         &self,
         namespace: &str,
@@ -122,6 +141,13 @@ pub struct Publisher {
 }
 
 impl Publisher {
+    /// Atomically store an event and its matching deliveries, returning the event ID.
+    /// An event with no subscribers is still stored; later subscribers do not receive it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid name, a payload over 64 KiB, or a storage
+    /// failure. Failed inserts do not leave partial deliveries.
     pub async fn publish(&self, name: String, payload: Vec<u8>) -> Result<String, Error> {
         validate_name(&name)?;
         if payload.len() > MAX_PAYLOAD_BYTES {
@@ -141,7 +167,8 @@ impl Publisher {
                 )?;
                 if let Some(workflows) = subscriptions.get(&name) {
                     let mut insert = tx.prepare(
-                        "INSERT INTO event_deliveries (event_id, workflow_id) VALUES (?1, ?2)",
+                        "INSERT INTO event_deliveries (event_id, workflow_id) VALUES (?1, ?2)
+                         ON CONFLICT (event_id, workflow_id) DO NOTHING",
                     )?;
                     for workflow in workflows {
                         insert.execute(params![id, workflow])?;
@@ -154,6 +181,7 @@ impl Publisher {
     }
 }
 
+/// Deliveries for one namespace, workflow, and event name.
 pub struct Subscription {
     store: Store,
     namespace: String,
@@ -162,6 +190,12 @@ pub struct Subscription {
 }
 
 impl Subscription {
+    /// Claim the oldest available delivery for this subscriber, or `Ok(None)`.
+    /// An abandoned claim may retry after its 30-second lease, up to three attempts.
+    ///
+    /// # Errors
+    ///
+    /// Returns a storage error if the claim cannot be completed.
     pub async fn claim(&self) -> Result<Option<Delivery>, Error> {
         let namespace = self.namespace.clone();
         let workflow = self.workflow.clone();
@@ -230,18 +264,22 @@ struct EventData {
 }
 
 impl Event {
+    /// Stable event ID shared across subscribers and delivery attempts.
     pub fn id(&self) -> &str {
         &self.0.id
     }
 
+    /// The exact event name supplied by the publisher.
     pub fn name(&self) -> &str {
         &self.0.name
     }
 
+    /// The original payload bytes.
     pub fn payload(&self) -> &[u8] {
         &self.0.payload
     }
 
+    /// Unix timestamp in milliseconds when the event was stored.
     pub fn published_at_ms(&self) -> i64 {
         self.0.published_at_ms
     }
@@ -256,14 +294,23 @@ pub struct Delivery {
 }
 
 impl Delivery {
+    /// The immutable event carried by this delivery.
     pub fn event(&self) -> &Event {
         &self.event
     }
 
+    /// One-based attempt number for this subscriber.
     pub fn attempt(&self) -> u32 {
         self.attempt
     }
 
+    /// Acknowledge the delivery when the handler starts. A later failure does
+    /// not make it eligible for redelivery.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::LeaseLost`] if this attempt is no longer active, or a
+    /// storage error.
     pub async fn mark_started(&self) -> Result<(), Error> {
         self.update(|connection, id, workflow, attempt| {
             connection.execute(
@@ -276,6 +323,13 @@ impl Delivery {
         .await
     }
 
+    /// Record a failure to start. Retry after one second, or mark the delivery
+    /// failed after the third attempt.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::LeaseLost`] if this attempt is no longer active, or a
+    /// storage error.
     pub async fn retry_start(&self) -> Result<(), Error> {
         self.update(|connection, id, workflow, attempt| {
             connection.execute(

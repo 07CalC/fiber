@@ -1,3 +1,5 @@
+//! Create and run local Fiber workflow projects.
+
 use std::{env, net::SocketAddr, path::Path};
 
 use anyhow::{Context, Result, bail};

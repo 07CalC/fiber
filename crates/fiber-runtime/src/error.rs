@@ -4,14 +4,22 @@ use std::{error::Error, fmt};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RuntimeErrorStage {
+    /// Creating the engine, linker, or epoch worker.
     Initialize,
+    /// Loading, compiling, linking, or validating an artifact.
     Compile,
+    /// Preparing the store, guest environment, or invocation resources.
     Configure,
+    /// Instantiating the component, including its initialization code.
     Instantiate,
+    /// Calling the handler, enforcing its deadline, or collecting its response.
     Execute,
 }
 
-/// A host or setup error. Guest outcomes are reported in [`crate::ExecutionResult`].
+/// An execution failure annotated with its phase and underlying cause.
+///
+/// Command and non-HTTP workflow guest outcomes are normally reported as
+/// [`crate::ExecutionStatus`]. HTTP workflows return a response or this error.
 #[derive(Debug)]
 pub struct RuntimeError {
     stage: RuntimeErrorStage,
@@ -33,6 +41,7 @@ impl RuntimeError {
         Self::new(stage, error.into_boxed_dyn_error())
     }
 
+    /// The stage in which the operation failed.
     pub fn stage(&self) -> RuntimeErrorStage {
         self.stage
     }

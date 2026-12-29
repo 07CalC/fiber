@@ -1,4 +1,6 @@
 //! Durable namespace queues with explicit, attempt-scoped delivery leases.
+//!
+//! Async queue operations require Tokio and use its blocking pool for SQLite.
 
 use std::{
     fmt,
@@ -16,13 +18,20 @@ const BUSY_TIMEOUT: Duration = Duration::from_millis(250);
 const OPEN_FLAGS: OpenFlags =
     OpenFlags::SQLITE_OPEN_READ_WRITE.union(OpenFlags::SQLITE_OPEN_NOFOLLOW);
 
+/// A queue validation, lease, or storage failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
+    /// The delivery key is empty or longer than 128 UTF-8 bytes.
     InvalidDeliveryKey,
+    /// The payload exceeds 64 KiB.
     PayloadTooLarge,
+    /// The lease is outside the supported range of 1 ms to 24 hours.
     InvalidLease,
+    /// This attempt no longer owns the active lease.
     LeaseLost,
+    /// SQLite could not acquire a lock in time.
     Busy,
+    /// The database could not be opened or the operation could not complete.
     Unavailable,
 }
 
@@ -58,6 +67,10 @@ pub struct Store {
 
 impl Store {
     /// Initialize the queue tables. Call this on a blocking worker.
+    ///
+    /// # Errors
+    ///
+    /// Returns a storage error if the database cannot be opened or initialized.
     pub fn open(path: PathBuf) -> Result<Self, Error> {
         let connection =
             Connection::open_with_flags(&path, OPEN_FLAGS | OpenFlags::SQLITE_OPEN_CREATE)?;
@@ -67,6 +80,7 @@ impl Store {
         Ok(Self { path: path.into() })
     }
 
+    /// Scope publishing and subscriptions to a host-selected namespace ID.
     pub fn namespace(&self, namespace_id: &str) -> NamespaceQueue {
         NamespaceQueue {
             store: self.clone(),
@@ -97,6 +111,12 @@ pub struct NamespaceQueue {
 }
 
 impl NamespaceQueue {
+    /// Save a job and return its stable ID, even if no consumer is deployed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid key, a payload over 64 KiB, or a storage
+    /// failure.
     pub async fn enqueue(&self, key: String, payload: Vec<u8>) -> Result<String, Error> {
         validate_key(&key)?;
         if payload.len() > MAX_PAYLOAD_BYTES {
@@ -116,6 +136,14 @@ impl NamespaceQueue {
             .await
     }
 
+    /// Create a handle for claiming jobs of this delivery key.
+    ///
+    /// Lease durations are rounded down to whole milliseconds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidDeliveryKey`] or [`Error::InvalidLease`] if
+    /// the corresponding argument is outside its supported range.
     pub fn subscribe(&self, key: &str, lease: Duration) -> Result<Subscription, Error> {
         validate_key(key)?;
         let lease_ms = lease.as_millis();
@@ -138,6 +166,12 @@ pub struct Subscription {
 }
 
 impl Subscription {
+    /// Atomically lease the oldest available matching job, or return `Ok(None)`.
+    /// Jobs with expired leases can be claimed again.
+    ///
+    /// # Errors
+    ///
+    /// Returns a storage error if the claim cannot be completed.
     pub async fn claim(&self) -> Result<Option<Delivery>, Error> {
         let namespace = self.queue.namespace_id.clone();
         let key = self.key.clone();
@@ -184,19 +218,27 @@ pub struct Delivery {
 }
 
 impl Delivery {
+    /// Stable job ID shared by all delivery attempts.
     pub fn id(&self) -> &str {
         &self.id
     }
 
+    /// One-based attempt number, incremented on every claim.
     pub fn attempt(&self) -> u64 {
         self.attempt as u64
     }
 
+    /// The original bytes supplied by the producer.
     pub fn payload(&self) -> &[u8] {
         &self.payload
     }
 
     /// Remove the job only if this attempt still holds the lease.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::LeaseLost`] for an expired, superseded, or already
+    /// acknowledged attempt, or a storage error.
     pub async fn ack(&self) -> Result<(), Error> {
         self.update(|connection, namespace, id, attempt| {
             connection.execute(
@@ -210,6 +252,11 @@ impl Delivery {
     }
 
     /// Reset the active lease to its originally configured duration.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::LeaseLost`] if this attempt no longer owns the lease,
+    /// or a storage error.
     pub async fn renew(&self) -> Result<(), Error> {
         let lease_ms = self.lease_ms;
         self.update(move |connection, namespace, id, attempt| {

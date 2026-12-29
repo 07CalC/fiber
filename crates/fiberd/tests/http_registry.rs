@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{path::Path, process::Command};
 
 use fiberd::{HttpRegistry, migrate_master_database};
 use rusqlite::{Connection, ErrorCode};
@@ -6,6 +6,19 @@ use tempdir::TempDir;
 
 const SCHEMA: &str = include_str!("../migrations/0001_http_registry.sql");
 const DEPLOYMENTS: &str = include_str!("fixtures/deployed_http.sql");
+
+#[test]
+fn daemon_help_does_not_open_a_registry_or_create_logs() {
+    let dir = TempDir::new("fiberd_help").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_fiberd"))
+        .current_dir(dir.path())
+        .arg("--help")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Usage: fiberd"));
+    assert!(!dir.path().join("logs").exists());
+}
 
 fn seed(path: &Path) -> Connection {
     let connection = Connection::open(path).unwrap();
@@ -100,6 +113,46 @@ async fn adding_namespace_names_preserves_deployed_state() {
         error.sqlite_error_code(),
         Some(ErrorCode::ConstraintViolation)
     );
+}
+
+#[test]
+fn failed_migration_restores_connection_for_retry() {
+    let connection = Connection::open_in_memory().unwrap();
+    connection.execute_batch(SCHEMA).unwrap();
+    connection
+        .execute_batch("CREATE TABLE namespaces_with_names (id TEXT);")
+        .unwrap();
+
+    let error = migrate_master_database(&connection).unwrap_err();
+    assert!(error.to_string().contains("migration 0002"), "{error}");
+    assert!(connection.is_autocommit());
+    let foreign_keys: bool = connection
+        .pragma_query_value(None, "foreign_keys", |row| row.get(0))
+        .unwrap();
+    assert!(foreign_keys);
+    let version: i64 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 1);
+
+    connection
+        .execute_batch("DROP TABLE namespaces_with_names;")
+        .unwrap();
+    migrate_master_database(&connection).unwrap();
+}
+
+#[test]
+fn migrations_do_not_close_a_callers_transaction() {
+    let mut connection = Connection::open_in_memory().unwrap();
+    let transaction = connection.transaction().unwrap();
+    let error = migrate_master_database(&transaction).unwrap_err();
+    assert!(
+        error.to_string().contains("outside a transaction"),
+        "{error}"
+    );
+    assert!(!transaction.is_autocommit());
+    transaction.rollback().unwrap();
+    migrate_master_database(&connection).unwrap();
 }
 
 #[test]

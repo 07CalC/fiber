@@ -14,6 +14,12 @@ use crate::{
 pub struct EventComponent(WorkflowEventPre<ComponentRunState>);
 
 impl WorkflowRuntime {
+    /// Compile a component and check its event handler export.
+    ///
+    /// # Errors
+    ///
+    /// Returns a compile error if the artifact cannot be loaded or its imports
+    /// or handler are incompatible.
     pub fn compile_event(&self, path: impl AsRef<Path>) -> Result<EventComponent, RuntimeError> {
         WorkflowEventPre::new(self.compile_workflow(path.as_ref())?)
             .map(EventComponent)
@@ -23,6 +29,13 @@ impl WorkflowRuntime {
     /// Invoke a subscriber and signal when the VM enters the guest handler.
     ///
     /// Store creation or instantiation failures drop the sender without signalling.
+    /// The caller owns durable delivery bookkeeping. Use a component compiled by
+    /// this runtime. Guest failure and timeouts are reported as [`ExecutionStatus`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a runtime error if the host cannot configure, instantiate, or
+    /// call the handler.
     pub async fn execute_event(
         &self,
         component: &EventComponent,

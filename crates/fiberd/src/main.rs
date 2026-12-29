@@ -1,3 +1,7 @@
+//! Serve deployed workflows from a master registry.
+
+//! Serve deployed workflows and write production logs beside the registry.
+
 use std::{
     env, io,
     net::SocketAddr,
@@ -16,7 +20,12 @@ const USAGE: &str = "Usage: fiberd <master.sqlite> [listen-address]";
 #[tokio::main]
 async fn main() -> Result<ExitCode> {
     let mut arguments = env::args_os().skip(1);
-    let database = PathBuf::from(arguments.next().context(USAGE)?);
+    let database = arguments.next().context(USAGE)?;
+    if matches!(database.to_str(), Some("--help" | "-h")) {
+        println!("{USAGE}\n\nDefault listen address: 127.0.0.1:3000");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let database = PathBuf::from(database);
     let address: SocketAddr = arguments
         .next()
         .map(|address| {

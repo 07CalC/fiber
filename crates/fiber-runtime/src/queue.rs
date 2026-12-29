@@ -12,6 +12,12 @@ use crate::{
 pub struct QueueComponent(WorkflowQueuePre<ComponentRunState>);
 
 impl WorkflowRuntime {
+    /// Compile a component and check its queue handler export.
+    ///
+    /// # Errors
+    ///
+    /// Returns a compile error if the artifact cannot be loaded or its imports
+    /// or handler are incompatible.
     pub fn compile_queue(&self, path: impl AsRef<Path>) -> Result<QueueComponent, RuntimeError> {
         WorkflowQueuePre::new(self.compile_workflow(path.as_ref())?)
             .map(QueueComponent)
@@ -19,6 +25,15 @@ impl WorkflowRuntime {
     }
 
     /// Pass a leased job to the guest. Only an explicit guest ack removes it.
+    ///
+    /// Use a component compiled by this runtime. Dropping or timing out the
+    /// invocation leaves an unacknowledged job available after lease expiry.
+    /// Guest failure and timeouts are reported as [`ExecutionStatus`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a runtime error if the host cannot configure, instantiate, or
+    /// call the handler.
     pub async fn execute_queue(
         &self,
         component: &QueueComponent,

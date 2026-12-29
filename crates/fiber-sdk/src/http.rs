@@ -10,11 +10,20 @@ pub use wasip2::exports::http::incoming_handler::Guest;
 pub use wasip2::http::{proxy::export, types::*};
 pub use wasip2::io::streams::StreamError;
 
+/// A buffered HTTP response. Use [`text`] for plain text or set headers and
+/// supply bytes directly through the standard `http` response builder.
 pub type Response = ::http::Response<Vec<u8>>;
 
 /// A handler using standard Rust headers and a buffered request body.
 /// Export it with [`serve!`]. Returning a `RequestError` sends a 400 or 413.
 pub trait Handler {
+    /// Handle one request and return its response.
+    ///
+    /// # Errors
+    ///
+    /// Propagate request decoding or body errors with `?` to have the SDK
+    /// send an appropriate 400 or 413 response. Return a response with your
+    /// chosen status for application errors.
     fn handle(request: Request) -> Result<Response, RequestError>;
 }
 
@@ -67,8 +76,11 @@ pub fn __serve<H: Handler>(request: IncomingRequest, out: ResponseOutparam) {
     send(out, parts.status.as_u16(), headers, &body);
 }
 
-/// Send a buffered `text/plain; charset=utf-8` response.
-/// For custom headers or streaming, use the exported WASI HTTP types directly.
+/// Send a buffered `text/plain; charset=utf-8` response from a raw [`Guest`].
+///
+/// This convenience function completes the WASI response or closes its
+/// stream on write failure. Use the exported WASI HTTP types directly if
+/// you need to handle stream errors, set headers, or stream a body.
 pub fn respond(out: ResponseOutparam, status: u16, message: &[u8]) {
     let headers = Fields::new();
     if headers

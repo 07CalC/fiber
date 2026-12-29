@@ -20,6 +20,7 @@ pub struct Request {
 }
 
 impl Request {
+    /// The request method, including extension methods.
     pub fn method(&self) -> &Method {
         &self.method
     }
@@ -34,6 +35,7 @@ impl Request {
         &self.target
     }
 
+    /// The scheme exposed by the WASI host, if supplied.
     pub fn scheme(&self) -> Option<&Scheme> {
         self.scheme.as_ref()
     }
@@ -69,7 +71,12 @@ impl Request {
             .filter_map(move |(key, value)| (key == name).then_some(value.as_str()))
     }
 
-    /// Deserialize query fields into a Serde type.
+    /// Deserialize URL-encoded query fields into a Serde type.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RequestError::InvalidQuery`] if fields cannot be deserialized.
+    /// Use [`Request::query_values`] to read repeated keys without deserialization.
     pub fn query<T: DeserializeOwned>(&self) -> Result<T, RequestError> {
         serde_urlencoded::from_str(self.query_string().unwrap_or_default())
             .map_err(|error| RequestError::InvalidQuery(error.to_string()))
@@ -85,19 +92,28 @@ impl Request {
         std::str::from_utf8(self.header_bytes(name)?).ok()
     }
 
+    /// The first header value as bytes, including non-UTF-8 values.
     pub fn header_bytes(&self, name: &str) -> Option<&[u8]> {
         self.headers.get(name).map(HeaderValue::as_bytes)
     }
 
+    /// Iterate over all values of a header in order. An absent header yields
+    /// an empty iterator.
     pub fn header_values(&self, name: &str) -> impl Iterator<Item = &HeaderValue> {
         self.headers.get_all(name).iter()
     }
 
+    /// The `Content-Type` header as sent, including any parameters.
     pub fn content_type(&self) -> Option<&str> {
         self.header("content-type")
     }
 
     /// Read and cache the bytes, up to Fiber's 1 MiB HTTP body limit.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `RequestError` if the body is unavailable, unreadable, or
+    /// over the limit. Subsequent reads reuse the cached result.
     pub fn body_bytes(&self) -> Result<&[u8], RequestError> {
         self.body
             .get_or_init(|| self.read_body())
@@ -106,6 +122,11 @@ impl Request {
     }
 
     /// Apply a stricter application limit to the buffered body.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RequestError::BodyTooLarge`] if the cached bytes exceed
+    /// `limit`, or propagates errors from [`Request::body_bytes`].
     pub fn body_bytes_with_limit(&self, limit: usize) -> Result<&[u8], RequestError> {
         let bytes = self.body_bytes()?;
         if bytes.len() > limit {
@@ -114,18 +135,34 @@ impl Request {
         Ok(bytes)
     }
 
+    /// Return the body as UTF-8 text.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RequestError::InvalidText`] for non-UTF-8 bytes, or propagates
+    /// errors from [`Request::body_bytes`].
     pub fn text(&self) -> Result<&str, RequestError> {
         std::str::from_utf8(self.body_bytes()?).map_err(|_| RequestError::InvalidText)
     }
 
     /// Deserialize the body as JSON. The caller can inspect `content_type()`
     /// separately if the endpoint requires a particular media type.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RequestError::InvalidJson`] for malformed or incompatible
+    /// JSON, or propagates errors from [`Request::body_bytes`].
     pub fn json<T: DeserializeOwned>(&self) -> Result<T, RequestError> {
         serde_json::from_slice(self.body_bytes()?)
             .map_err(|error| RequestError::InvalidJson(error.to_string()))
     }
 
     /// Deserialize the body as URL-encoded form fields.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RequestError::InvalidForm`] if the fields cannot be deserialized,
+    /// or propagates errors from [`Request::body_bytes`].
     pub fn form<T: DeserializeOwned>(&self) -> Result<T, RequestError> {
         serde_urlencoded::from_bytes(self.body_bytes()?)
             .map_err(|error| RequestError::InvalidForm(error.to_string()))
@@ -158,6 +195,12 @@ impl Request {
 impl TryFrom<IncomingRequest> for Request {
     type Error = RequestError;
 
+    /// Wrap the raw request and copy its metadata without consuming the body.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RequestError::InvalidHeader`] if a host header cannot be
+    /// represented in a Rust header map.
     fn try_from(raw: IncomingRequest) -> Result<Self, Self::Error> {
         let mut headers = HeaderMap::new();
         for (name, value) in raw.headers().entries() {
@@ -182,20 +225,33 @@ impl TryFrom<IncomingRequest> for Request {
     }
 }
 
+/// A failure to read or deserialize an incoming request.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum RequestError {
+    /// A host header could not be represented in a Rust header map.
     InvalidHeader,
+    /// Query fields could not be deserialized; contains the parser's diagnostic.
     InvalidQuery(String),
+    /// The request or native body stream was already consumed.
     BodyUnavailable,
+    /// Reading the body stream failed; contains the I/O diagnostic.
     BodyRead(String),
-    BodyTooLarge { limit: usize },
+    /// The body exceeded a configured size limit.
+    BodyTooLarge {
+        /// Maximum accepted size in bytes.
+        limit: usize,
+    },
+    /// The body is not valid UTF-8.
     InvalidText,
+    /// The body is not valid for the requested JSON type.
     InvalidJson(String),
+    /// The body is not valid for the requested form type.
     InvalidForm(String),
 }
 
 impl RequestError {
+    /// Status used by [`super::serve!`]: 413 for body size limits, otherwise 400.
     pub fn status(&self) -> StatusCode {
         match self {
             Self::BodyTooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,

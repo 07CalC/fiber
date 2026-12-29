@@ -19,6 +19,11 @@ pub struct HttpComponent(ProxyPre<ComponentRunState>);
 
 impl WorkflowRuntime {
     /// Compile and validate a component's WASI HTTP imports and handler export.
+    ///
+    /// # Errors
+    ///
+    /// Returns a compile error for an unreadable or invalid component,
+    /// unsupported imports, or an incompatible HTTP handler.
     pub fn compile(&self, path: impl AsRef<Path>) -> Result<HttpComponent, RuntimeError> {
         ProxyPre::new(self.compile_workflow(path.as_ref())?)
             .map(HttpComponent)
@@ -29,6 +34,14 @@ impl WorkflowRuntime {
     ///
     /// This prototype buffers request and response bodies. The configured timeout
     /// applies to the whole invocation, including time spent waiting in host calls.
+    /// Include an authority in the request URI or a `Host` header. Use a
+    /// component compiled by this runtime.
+    ///
+    /// # Errors
+    ///
+    /// Returns a runtime error for setup failures, guest traps, timeouts, or a
+    /// response that is missing, invalid, or larger than `max_response_bytes`.
+    /// A response with a 4xx or 5xx status is still returned as `Ok`.
     pub async fn execute(
         &self,
         component: &HttpComponent,

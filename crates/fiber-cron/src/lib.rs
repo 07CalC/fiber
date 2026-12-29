@@ -6,9 +6,9 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
+pub use croner::errors::CronError;
 use croner::{
     Cron,
-    errors::CronError,
     parser::{CronParser, Seconds},
 };
 
@@ -16,6 +16,11 @@ use croner::{
 pub struct Schedule(Cron);
 
 impl Schedule {
+    /// Parse a UTC cron expression with five fields, or six with leading seconds.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`CronError`] if the expression is invalid.
     pub fn parse(expression: &str) -> Result<Self, CronError> {
         CronParser::builder()
             .seconds(Seconds::Optional)
@@ -28,6 +33,11 @@ impl Schedule {
     ///
     /// The callback gets the scheduled Unix timestamp in milliseconds. Dropping
     /// this future stops the scheduler, including any in-flight invocation.
+    /// Run on Tokio with its time driver enabled.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`CronError`] if the schedule cannot determine another tick.
     pub async fn run<Fut>(&self, mut invoke: impl FnMut(i64) -> Fut) -> Result<(), CronError>
     where
         Fut: Future<Output = ()>,

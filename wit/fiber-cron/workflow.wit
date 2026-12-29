@@ -1,9 +1,14 @@
 package fiber:cron@0.1.0;
 
+/// Entry point for a cron-triggered workflow.
 interface handler {
+    /// Identity and scheduled time for one invocation.
     record context {
+        /// Stable namespace ID of the workflow.
         namespace-id: string,
+        /// Stable workflow ID within that namespace.
         workflow-id: string,
+        /// The scheduled UTC time as Unix milliseconds, not the actual start time.
         scheduled-at-unix-ms: s64,
     }
 

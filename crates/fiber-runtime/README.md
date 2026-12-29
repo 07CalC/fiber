@@ -32,7 +32,7 @@ the epoch worker, which stops when the runtime is dropped.
 
 ## Run an HTTP component
 
-`HttpRuntime` links the standard WASI Preview 2 HTTP interfaces asynchronously.
+`WorkflowRuntime` links the standard WASI Preview 2 HTTP interfaces asynchronously.
 It validates a component's HTTP handler at compile time and opens a fresh
 store per request. Its prototype API accepts and returns buffered HTTP bodies;
 outgoing HTTP requests from the guest are denied. See the
@@ -40,7 +40,7 @@ outgoing HTTP requests from the guest are denied. See the
 guest and listener.
 
 An embedding can attach a host-selected `fiber_sqlite::Database` through
-`HttpExecutionConfig`. Components may import `fiber:sqlite/database@0.1.0`;
+`WorkflowExecutionConfig`. Components may import `fiber:sqlite/database@0.1.0`;
 operations return `not-enabled` if the embedding supplies no database.
 
 An embedding can also attach a host-selected `fiber_kv::Keyspace`. Components

@@ -2,6 +2,16 @@ use fiber_sqlite::{Database, Error, Value};
 use rusqlite::Connection;
 use tempdir::TempDir;
 
+#[test]
+fn storage_failures_are_not_reported_as_invalid_sql() {
+    use rusqlite::ffi::{self, SQLITE_CORRUPT, SQLITE_FULL, SQLITE_READONLY};
+
+    for code in [SQLITE_CORRUPT, SQLITE_FULL, SQLITE_READONLY] {
+        let sqlite_error = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+        assert_eq!(Error::from(sqlite_error), Error::Unavailable);
+    }
+}
+
 #[tokio::test]
 async fn binds_values_and_keeps_queries_read_only() {
     let dir = TempDir::new("fiber_sqlite").unwrap();

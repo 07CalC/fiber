@@ -15,12 +15,20 @@ use crate::{
 };
 
 /// Per-run WASI configuration and host-selected capabilities.
-#[derive(Clone)]
+///
+/// Capabilities default to `None`, which makes their guest operations return
+/// `not-enabled`. Trigger delivery resources are supplied separately.
+#[derive(Clone, Default)]
 pub struct WorkflowExecutionConfig {
+    /// The guest's environment, mounts, streams, and resource limits.
     pub wasi: ExecutionConfig,
+    /// The SQLite database to expose to this workflow.
     pub database: Option<Database>,
+    /// The KV keyspace to expose to this workflow.
     pub kv: Option<Keyspace>,
+    /// The namespace in which the guest may enqueue jobs.
     pub queue: Option<NamespaceQueue>,
+    /// The namespace in which the guest may publish events.
     pub events: Option<Publisher>,
 }
 
@@ -28,15 +36,16 @@ impl From<ExecutionConfig> for WorkflowExecutionConfig {
     fn from(wasi: ExecutionConfig) -> Self {
         Self {
             wasi,
-            database: None,
-            kv: None,
-            queue: None,
-            events: None,
+            ..Self::default()
         }
     }
 }
 
 /// An asynchronous host for Fiber workflows.
+///
+/// Compile components once and reuse them on this runtime. Compilation and
+/// initialization are synchronous; move them off async workers if needed.
+/// Execute workflows on Tokio with its time driver enabled for deadlines.
 pub struct WorkflowRuntime {
     engine: Engine,
     linker: component::Linker<ComponentRunState>,
@@ -44,6 +53,12 @@ pub struct WorkflowRuntime {
 }
 
 impl WorkflowRuntime {
+    /// Initialize the engine, standard WASI imports, and Fiber capabilities.
+    ///
+    /// # Errors
+    ///
+    /// Returns an initialization error if the engine, linker, or epoch worker
+    /// cannot be initialized.
     pub fn new() -> Result<Self, RuntimeError> {
         let initialize = |error| RuntimeError::from_backend(RuntimeErrorStage::Initialize, error);
         let engine = build_engine().map_err(initialize)?;

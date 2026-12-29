@@ -9,7 +9,11 @@ async fn publishing_snapshots_subscribers_and_each_start_is_independent() {
     let store = Store::open(path.clone()).unwrap();
     let publisher = store.publisher(
         "alpha",
-        [("report".into(), vec!["first".into(), "second".into()])].into(),
+        [(
+            "report".into(),
+            vec!["first".into(), "second".into(), "first".into()],
+        )]
+        .into(),
     );
     let id = publisher
         .publish("report".into(), b"ready".to_vec())

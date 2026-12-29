@@ -1,18 +1,25 @@
 package fiber:kv@0.1.0;
 
+/// Persistent data scoped to the current workflow.
 interface keyspace {
+    /// Failure to validate a key or access workflow KV.
     enum error {
+        /// The workflow has not been granted KV access.
         not-enabled,
+        /// Keys must contain between 1 and 1024 UTF-8 bytes.
         invalid-key,
+        /// The value exceeds 64 KiB.
         value-too-large,
+        /// The store is temporarily locked.
         busy,
+        /// The store could not complete the operation.
         unavailable,
     }
 
     /// Get a value from this workflow's keyspace. A missing key returns none.
     get: func(key: string) -> result<option<list<u8>>, error>;
 
-    /// Create or replace a key in this workflow's keyspace.
+    /// Create or replace a key in this workflow's keyspace. Empty values are valid.
     set: func(key: string, value: list<u8>) -> result<_, error>;
 
     /// Delete a key and report whether it existed.

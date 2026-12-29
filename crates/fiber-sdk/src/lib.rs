@@ -1,9 +1,16 @@
 //! Guest APIs for Rust workflows targeting WASI Preview 2.
+//!
+//! Capability errors implement the standard Rust error traits. Their `name()`
+//! gives the WIT case name and `message()` gives its description.
 
 pub mod http;
 
 /// Persistent key-value data scoped to the current workflow.
 pub mod kv {
+    #[allow(
+        missing_docs,
+        reason = "wit-bindgen emits undocumented error accessors"
+    )]
     mod bindings {
         wit_bindgen::generate!({
             path: "../../wit/fiber-kv",
@@ -16,6 +23,10 @@ pub mod kv {
 
 /// Parameterized access to the current workflow's SQLite database.
 pub mod sqlite {
+    #[allow(
+        missing_docs,
+        reason = "wit-bindgen emits undocumented error accessors"
+    )]
     mod bindings {
         wit_bindgen::generate!({
             path: "../../wit/fiber-sqlite",

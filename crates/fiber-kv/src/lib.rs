@@ -1,4 +1,6 @@
 //! Persistent, workflow-scoped key-value storage for Fiber.
+//!
+//! The async keyspace operations run SQLite work on Tokio's blocking pool.
 
 use std::{
     fmt,
@@ -15,11 +17,16 @@ const BUSY_TIMEOUT: Duration = Duration::from_millis(250);
 const OPEN_FLAGS: OpenFlags =
     OpenFlags::SQLITE_OPEN_READ_WRITE.union(OpenFlags::SQLITE_OPEN_NOFOLLOW);
 
+/// A key validation or storage failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
+    /// The key is empty or longer than 1024 UTF-8 bytes.
     InvalidKey,
+    /// The value exceeds 64 KiB.
     ValueTooLarge,
+    /// SQLite could not acquire a lock in time.
     Busy,
+    /// The database could not be opened or the operation could not complete.
     Unavailable,
 }
 
@@ -53,6 +60,11 @@ pub struct Store {
 
 impl Store {
     /// Open or initialize the service database. Call this on a blocking worker.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Busy`] for database lock contention, or
+    /// [`Error::Unavailable`] if the database cannot be opened or initialized.
     pub fn open(path: PathBuf) -> Result<Self, Error> {
         let connection =
             Connection::open_with_flags(&path, OPEN_FLAGS | OpenFlags::SQLITE_OPEN_CREATE)?;
@@ -81,6 +93,11 @@ pub struct Keyspace {
 }
 
 impl Keyspace {
+    /// Read a value. A missing key returns `Ok(None)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidKey`] for an invalid key, or a storage error.
     pub async fn get(&self, key: String) -> Result<Option<Vec<u8>>, Error> {
         self.run(key, |connection, namespace, workflow, key| {
             connection
@@ -94,6 +111,11 @@ impl Keyspace {
         .await
     }
 
+    /// Create or replace a key's value. Empty values are valid.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid key, a value over 64 KiB, or a storage failure.
     pub async fn set(&self, key: String, value: Vec<u8>) -> Result<(), Error> {
         if value.len() > MAX_VALUE_BYTES {
             return Err(Error::ValueTooLarge);
@@ -109,6 +131,11 @@ impl Keyspace {
         .await
     }
 
+    /// Delete a key and return whether it existed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidKey`] for an invalid key, or a storage error.
     pub async fn delete(&self, key: String) -> Result<bool, Error> {
         self.run(key, |connection, namespace, workflow, key| {
             let changed = connection.execute(

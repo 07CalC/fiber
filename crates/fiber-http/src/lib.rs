@@ -1,7 +1,8 @@
-//! HTTP/1 transport for Fiber's buffered HTTP prototype.
+//! HTTP/1 transport for Fiber's buffered workflows.
 
 use std::{
     convert::Infallible,
+    fmt,
     future::Future,
     io,
     sync::{
@@ -22,6 +23,7 @@ use tokio::{net::TcpListener, task::JoinSet, time::timeout};
 
 pub use hyper::body::Incoming as RequestBody;
 
+/// Maximum buffered HTTP body size in bytes (1 MiB).
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;
 const MAX_CONNECTIONS: usize = 64;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -32,18 +34,38 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct RequestDeadline(Arc<AtomicBool>);
 
 impl RequestDeadline {
+    /// Whether the transport timed out this request before cancelling the handler.
     pub fn timed_out(&self) -> bool {
         self.0.load(Ordering::Relaxed)
     }
 }
 
+/// A failure while buffering the incoming HTTP body.
 #[derive(Debug)]
 pub enum RequestBodyError {
+    /// The request body exceeds [`MAX_BODY_BYTES`].
     TooLarge,
+    /// The body could not be read to completion.
     Invalid,
 }
 
+impl fmt::Display for RequestBodyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TooLarge => write!(f, "Request body exceeds {MAX_BODY_BYTES} bytes"),
+            Self::Invalid => f.write_str("Could not read request body"),
+        }
+    }
+}
+
+impl std::error::Error for RequestBodyError {}
+
 /// Buffer the body without changing the request's method, URI, or headers.
+///
+/// # Errors
+///
+/// Returns [`RequestBodyError::TooLarge`] if the body exceeds the limit, or
+/// [`RequestBodyError::Invalid`] if reading it fails.
 pub async fn buffer_request(
     request: Request<RequestBody>,
 ) -> Result<Request<Bytes>, RequestBodyError> {
@@ -62,6 +84,14 @@ pub async fn buffer_request(
 }
 
 /// Serve HTTP until shutdown, with a bound on connections and request time.
+///
+/// Uses console logging and drains it before returning. See [`serve_with_logger`]
+/// for the request and shutdown behavior.
+///
+/// # Errors
+///
+/// Returns an I/O error if the logger cannot start or drain, or if the listener
+/// fails to accept a connection.
 pub async fn serve<Handler, HandlerFuture>(
     listener: TcpListener,
     handler: Handler,
@@ -76,6 +106,15 @@ where
     result.and(logger.flush().await)
 }
 
+/// Serve HTTP/1 with the supplied logger and a Tokio I/O and time driver.
+///
+/// The transport sends a 504 after five seconds and cancels the handler future.
+/// Shutdown stops accepting connections and cancels outstanding handlers.
+/// The caller owns the logger and can drain it after this function returns.
+///
+/// # Errors
+///
+/// Returns an I/O error if the listener fails to accept a connection.
 pub async fn serve_with_logger<Handler, HandlerFuture>(
     listener: TcpListener,
     handler: Handler,

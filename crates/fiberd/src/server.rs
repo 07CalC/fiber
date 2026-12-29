@@ -52,10 +52,25 @@ pub struct Service {
 }
 
 impl Service {
+    /// Load and validate a deployed registry, using console logging.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the console logger cannot start or if the registry,
+    /// a component, a trigger, or a service database cannot be prepared.
     pub async fn load(database_path: impl AsRef<Path>) -> Result<Self> {
         Self::load_with_logger(database_path, Logger::console()?).await
     }
 
+    /// Load a deployed registry and compile its workflows using the supplied logger.
+    ///
+    /// The master database must already be migrated. Durable service state,
+    /// if needed, is opened in `resources.sqlite` beside it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the registry, component, trigger configuration,
+    /// or service database cannot be prepared.
     pub async fn load_with_logger(database_path: impl AsRef<Path>, logger: Logger) -> Result<Self> {
         let database_path = database_path.as_ref().to_owned();
         let registry = Registry::load(&database_path).await?;
@@ -138,6 +153,13 @@ impl Service {
         .context("Workflow compilation task failed")?
     }
 
+    /// Run HTTP and background triggers on Tokio until `shutdown` resolves.
+    ///
+    /// Shutdown cancels in-flight invocations and drains pending log records.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error for listener failures or an unavailable log writer.
     pub async fn serve(
         self,
         listener: TcpListener,
