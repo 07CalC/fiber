@@ -9,9 +9,11 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0005_cron_workflows.sql"),
     include_str!("../migrations/0006_queue_workflows.sql"),
     include_str!("../migrations/0007_event_workflows.sql"),
+    include_str!("../migrations/0008_queue_concurrency.sql"),
 ];
 
 pub(crate) const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
+pub(crate) const SCHEMA_WITHOUT_QUEUE_CONCURRENCY: i64 = 7;
 
 /// Apply missing master schema migrations on a writable connection.
 ///

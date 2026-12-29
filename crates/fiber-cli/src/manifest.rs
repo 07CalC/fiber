@@ -6,6 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use fiberd::MAX_QUEUE_CONCURRENCY;
 use http::uri::PathAndQuery;
 use serde::Deserialize;
 use toml::{Table, Value};
@@ -44,10 +45,24 @@ pub(crate) struct WorkflowManifest {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 pub(crate) enum Trigger {
-    Http { path: String },
-    Cron { expression: String },
-    Queue { key: String },
-    Event { name: String },
+    Http {
+        path: String,
+    },
+    Cron {
+        expression: String,
+    },
+    Queue {
+        key: String,
+        #[serde(default = "default_queue_concurrency")]
+        concurrency: usize,
+    },
+    Event {
+        name: String,
+    },
+}
+
+fn default_queue_concurrency() -> usize {
+    1
 }
 
 #[derive(Default, Deserialize)]
@@ -218,7 +233,7 @@ fn validate_workflows(workflows: &[WorkflowManifest]) -> Result<()> {
             Trigger::Http { path } => {
                 require_unique(&mut routes, "HTTP path", path, &workflow.path)?
             }
-            Trigger::Queue { key } => {
+            Trigger::Queue { key, .. } => {
                 require_unique(&mut queue_keys, "queue key", key, &workflow.path)?
             }
             Trigger::Cron { .. } | Trigger::Event { .. } => {}
@@ -291,10 +306,16 @@ impl WorkflowManifest {
                 !expression.trim().is_empty(),
                 "Cron trigger expression is required"
             ),
-            Trigger::Queue { key } => ensure!(
-                (1..=128).contains(&key.len()),
-                "Queue trigger key must be between 1 and 128 bytes"
-            ),
+            Trigger::Queue { key, concurrency } => {
+                ensure!(
+                    (1..=128).contains(&key.len()),
+                    "Queue trigger key must be between 1 and 128 bytes"
+                );
+                ensure!(
+                    (1..=MAX_QUEUE_CONCURRENCY).contains(concurrency),
+                    "Queue trigger concurrency must be between 1 and {MAX_QUEUE_CONCURRENCY}"
+                );
+            }
             Trigger::Event { name } => ensure!(
                 (1..=128).contains(&name.len()),
                 "Event trigger name must be between 1 and 128 bytes"

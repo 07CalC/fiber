@@ -450,6 +450,64 @@ async fn queued_http_jobs_survive_restart_and_are_acknowledged_by_the_namespace_
 }
 
 #[tokio::test]
+async fn queue_shutdown_cancels_active_workers_before_flushing_logs() {
+    let dir = TempDir::new("fiberd_queue_shutdown").unwrap();
+    let master = dir.path().join("master.sqlite");
+    let connection = seed_deployments(&master, "examples/queue_producer.wasm");
+    connection
+        .execute(
+            "UPDATE workflows SET route_path = NULL, queue_key = 'reports', queue_concurrency = 2,
+                    component_path = ?1
+             WHERE namespace_id = 'alpha'",
+            [guest_path("examples/queue_concurrency.wasm")
+                .to_str()
+                .unwrap()],
+        )
+        .unwrap();
+    let logs = dir.path().join("logs");
+    let server = TestServer::with_file_logs(&master, &logs).await;
+    let resources = dir.path().join("resources.sqlite");
+    let queue = fiber_queue::Store::open(resources.clone())
+        .unwrap()
+        .namespace("alpha");
+    let mut jobs = Vec::new();
+    for _ in 0..2 {
+        jobs.push(queue.enqueue("reports".into(), vec![]).await.unwrap());
+    }
+    let files = dir.path().join("alpha");
+    timeout(Duration::from_secs(8), async {
+        while !jobs
+            .iter()
+            .all(|id| files.join(format!("{id}.txt")).exists())
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("both queue workers should start before shutdown");
+
+    timeout(Duration::from_secs(5), server.stop())
+        .await
+        .expect("shutdown should join the queue workers");
+    let runs = invocation_logs(&logs);
+    assert_eq!(runs.len(), 2);
+    for id in jobs {
+        let run = runs
+            .iter()
+            .find(|run| run[0]["fields"]["job_id"] == id)
+            .unwrap();
+        let finished = run.last().unwrap();
+        assert_eq!(finished["event"], "invocation_finished");
+        assert_eq!(finished["fields"]["outcome"]["kind"], "cancelled");
+        let job = fiber_queue::inspect_job(&resources, "alpha", &id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(job.attempt, 1);
+        assert!(matches!(job.state, fiber_queue::JobState::Leased { .. }));
+    }
+}
+
+#[tokio::test]
 async fn durable_events_fan_out_only_in_the_publisher_namespace_and_retry_only_before_start() {
     let dir = TempDir::new("fiberd_events").unwrap();
     let master = dir.path().join("master.sqlite");
@@ -628,6 +686,7 @@ fn seed_deployments(master: &Path, component: &str) -> Connection {
         include_str!("../migrations/0005_cron_workflows.sql"),
         include_str!("../migrations/0006_queue_workflows.sql"),
         include_str!("../migrations/0007_event_workflows.sql"),
+        include_str!("../migrations/0008_queue_concurrency.sql"),
         include_str!("fixtures/deployed_http.sql"),
     ] {
         connection.execute_batch(sql).unwrap();

@@ -79,7 +79,7 @@ pub(crate) async fn run(job_id: Option<&str>) -> Result<()> {
         writeln!(output, "Namespace: {namespace}")?;
         writeln!(output, "Workflows:")?;
         for (workflow, trigger) in deployments {
-            write_workflow(&mut output, workflow, trigger)?;
+            write_workflow(&mut output, workflow, trigger, &registry)?;
         }
     }
     Ok(())
@@ -89,6 +89,7 @@ fn write_workflow(
     output: &mut impl Write,
     workflow: &Workflow,
     trigger: WorkflowTrigger<'_>,
+    registry: &Registry,
 ) -> io::Result<()> {
     let (kind, target) = match trigger {
         WorkflowTrigger::Http(path) => ("http", path),
@@ -110,6 +111,11 @@ fn write_workflow(
     )?;
     writeln!(output, "    Trigger: {kind} {target:?}")?;
     writeln!(output, "    Permissions: {}", permissions.label())?;
+    if let WorkflowTrigger::Queue(key) = trigger
+        && let Some(concurrency) = registry.queue_concurrency(&workflow.namespace_id, key)
+    {
+        writeln!(output, "    Concurrency: {concurrency}")?;
+    }
     writeln!(
         output,
         "    Files: {}",

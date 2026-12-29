@@ -6,10 +6,13 @@ use std::{
 
 use anyhow::{Context, Result};
 use fiber_log::{Logger, Trigger};
-use fiber_queue::{Store, Subscription};
+use fiber_queue::{Delivery, Store, Subscription};
 use fiber_runtime::{QueueComponent, WorkflowExecutionConfig, WorkflowRuntime};
 use serde_json::json;
-use tokio::sync::Semaphore;
+use tokio::{
+    sync::{Semaphore, watch},
+    task::{JoinError, JoinSet},
+};
 
 use crate::{Registry, Workflow, logging};
 
@@ -17,11 +20,15 @@ const LEASE: Duration = Duration::from_secs(30);
 const IDLE_DELAY: Duration = Duration::from_millis(100);
 const ERROR_DELAY: Duration = Duration::from_secs(1);
 
+/// Maximum simultaneous queue invocations in one service, shared by its subscriptions.
+pub const MAX_QUEUE_CONCURRENCY: usize = 16;
+
 pub(crate) struct QueueConsumer {
     pub(crate) workflow: Workflow,
     subscription: Subscription,
     key: String,
     component: Arc<QueueComponent>,
+    concurrency: usize,
 }
 
 pub(crate) fn compile_consumers(
@@ -61,6 +68,7 @@ pub(crate) fn compile_consumers(
                 subscription,
                 key: queued.key.clone(),
                 component,
+                concurrency: queued.concurrency,
             }))
         })
         .collect()
@@ -68,16 +76,46 @@ pub(crate) fn compile_consumers(
 
 impl QueueConsumer {
     pub(crate) async fn run(
-        &self,
-        runtime: &WorkflowRuntime,
+        self: &Arc<Self>,
+        runtime: &Arc<WorkflowRuntime>,
         mut config: WorkflowExecutionConfig,
-        capacity: &Semaphore,
+        capacity: &Arc<Semaphore>,
         logger: &Logger,
+        mut shutdown: watch::Receiver<()>,
     ) {
         // A long-lived handler can extend the 30-second lease as it works.
         config.wasi.limits.timeout = Some(120_000);
+        let mut workers = JoinSet::new();
+        tokio::select! {
+            biased;
+            _ = shutdown.changed() => {},
+            () = self.dispatch(runtime, &config, capacity, logger, &mut workers) => {},
+        }
+        workers.shutdown().await;
+    }
+
+    async fn dispatch(
+        self: &Arc<Self>,
+        runtime: &Arc<WorkflowRuntime>,
+        config: &WorkflowExecutionConfig,
+        capacity: &Arc<Semaphore>,
+        logger: &Logger,
+        workers: &mut JoinSet<()>,
+    ) {
         loop {
-            let Ok(permit) = capacity.acquire().await else {
+            while let Some(result) = workers.try_join_next() {
+                self.report_worker_result(logger, result).await;
+            }
+            if workers.len() == self.concurrency {
+                if let Some(result) = workers.join_next().await {
+                    self.report_worker_result(logger, result).await;
+                }
+                continue;
+            }
+
+            // Only claim a job when both this subscription and the service have
+            // capacity to run it, so it does not wait out its lease in memory.
+            let Ok(permit) = Arc::clone(capacity).acquire_owned().await else {
                 return;
             };
             let delivery = match self.subscription.claim().await {
@@ -105,21 +143,53 @@ impl QueueConsumer {
                 }
             };
 
-            let trigger = Trigger::Queue {
-                key: self.key.clone(),
-                job_id: delivery.id().to_owned(),
-                attempt: delivery.attempt(),
-                payload_bytes: delivery.payload().len(),
-            };
-            let Ok(invocation) = logging::begin(logger, &self.workflow, trigger).await else {
-                continue;
-            };
-            let mut config = config.clone();
-            config.wasi.stdio.output = Some(invocation.output());
-            let result = runtime
-                .execute_queue(&self.component, config, delivery)
+            let consumer = Arc::clone(self);
+            let runtime = Arc::clone(runtime);
+            let config = config.clone();
+            let logger = logger.clone();
+            workers.spawn(async move {
+                let _permit = permit;
+                consumer.execute(&runtime, config, delivery, &logger).await;
+            });
+        }
+    }
+
+    async fn execute(
+        &self,
+        runtime: &WorkflowRuntime,
+        mut config: WorkflowExecutionConfig,
+        delivery: Delivery,
+        logger: &Logger,
+    ) {
+        let trigger = Trigger::Queue {
+            key: self.key.clone(),
+            job_id: delivery.id().to_owned(),
+            attempt: delivery.attempt(),
+            payload_bytes: delivery.payload().len(),
+        };
+        let Ok(invocation) = logging::begin(logger, &self.workflow, trigger).await else {
+            return;
+        };
+        config.wasi.stdio.output = Some(invocation.output());
+        let result = runtime
+            .execute_queue(&self.component, config, delivery)
+            .await;
+        invocation.finish(logging::outcome(result));
+    }
+
+    async fn report_worker_result(&self, logger: &Logger, result: Result<(), JoinError>) {
+        if let Err(error) = result {
+            logger
+                .service(
+                    "queue_worker_failed",
+                    json!({
+                        "namespace": self.workflow.namespace_id,
+                        "workflow": self.workflow.workflow_id,
+                        "key": self.key,
+                        "error": error.to_string(),
+                    }),
+                )
                 .await;
-            invocation.finish(logging::outcome(result));
         }
     }
 }

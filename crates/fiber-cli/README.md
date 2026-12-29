@@ -97,6 +97,23 @@ Select one `[trigger]`:
 | `queue` | `key`, the exact delivery key |
 | `event` | `name`, the exact event name |
 
+Queue triggers can opt into concurrent jobs for the same delivery key:
+
+```toml
+[trigger]
+type = "queue"
+key = "reports"
+concurrency = 2
+```
+
+`concurrency` defaults to `1` and accepts `1` through `16`. The daemon runs at
+most 16 queue jobs at once across all subscriptions. Jobs are claimed in order
+of availability, but concurrent jobs may finish out of order. Each job still
+requires an explicit acknowledgement. A lease lasts 30 seconds from claim or
+renewal; if it expires, another worker can claim the job even if the previous
+attempt is still running. The startup banner and `fiber inspect` show the
+configured subscription limit.
+
 Optional `[permissions]` flags are `sqlite`, `kv`, `queue` (enqueue), and
 `events` (publish). They default to `false`.
 

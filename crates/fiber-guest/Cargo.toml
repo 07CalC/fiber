@@ -33,6 +33,10 @@ name = "queue_workflow"
 crate-type = ["cdylib"]
 
 [[example]]
+name = "queue_concurrency"
+crate-type = ["cdylib"]
+
+[[example]]
 name = "event_publisher"
 crate-type = ["cdylib"]
 

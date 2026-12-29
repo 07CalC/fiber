@@ -140,19 +140,19 @@ fn write_workflow(
             .with_context(|| format!("Could not initialize '{}'", workflow_db.display()))?;
     }
 
-    let (route, cron, queue, event) = match &manifest.trigger {
-        Trigger::Http { path } => (Some(path), None, None, None),
-        Trigger::Cron { expression } => (None, Some(expression), None, None),
-        Trigger::Queue { key } => (None, None, Some(key), None),
-        Trigger::Event { name } => (None, None, None, Some(name)),
+    let (route, cron, queue, event, concurrency) = match &manifest.trigger {
+        Trigger::Http { path } => (Some(path), None, None, None, 1),
+        Trigger::Cron { expression } => (None, Some(expression), None, None, 1),
+        Trigger::Queue { key, concurrency } => (None, None, Some(key), None, *concurrency),
+        Trigger::Event { name } => (None, None, None, Some(name), 1),
     };
     let permissions = &manifest.permissions;
     transaction.execute(
         "INSERT INTO workflows (
              namespace_id, workflow_id, revision, route_path, cron_expression,
              queue_key, event_name, component_path, working_directory, database_path,
-             sqlite_enabled, kv_enabled, queue_enabled, events_enabled
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+             sqlite_enabled, kv_enabled, queue_enabled, events_enabled, queue_concurrency
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
             namespace,
             manifest.id,
@@ -168,6 +168,7 @@ fn write_workflow(
             permissions.kv,
             permissions.queue,
             permissions.events,
+            concurrency as i64,
         ],
     )?;
     Ok(())

@@ -337,6 +337,7 @@ fn completion(run: &Run, entry: &Entry) -> Option<String> {
 fn service_summary(entry: &Entry) -> Option<String> {
     let (trigger, summary) = match entry.event {
         "queue_claim_failed" => ("QUEUE", "claim failed"),
+        "queue_worker_failed" => ("QUEUE", "worker failed"),
         "event_claim_failed" => ("EVENT", "claim failed"),
         "event_retry_failed" => ("EVENT", "could not schedule retry"),
         "cron_capacity_exhausted" => ("CRON", "skipped: no invocation capacity"),

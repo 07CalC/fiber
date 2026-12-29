@@ -86,7 +86,9 @@ fn write_banner(
     for (workflow, permissions) in rows {
         let trigger = match &workflow.trigger {
             Trigger::Http { path } => format!("HTTP {path}"),
-            Trigger::Queue { key } => format!("Queue {key:?}"),
+            Trigger::Queue { key, concurrency } => {
+                format!("Queue {key:?} (concurrency: {concurrency})")
+            }
             Trigger::Cron { expression } => format!("Cron {expression:?}"),
             Trigger::Event { name } => format!("Event {name:?}"),
         };

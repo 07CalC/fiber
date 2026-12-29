@@ -215,6 +215,39 @@ fn allows_one_queue_subscriber_per_namespace_and_delivery_key() {
 }
 
 #[tokio::test]
+async fn queue_concurrency_defaults_to_one_before_and_after_migration() {
+    let dir = TempDir::new("fiberd_queue_concurrency_migration").unwrap();
+    let database_path = dir.path().join("master.sqlite");
+    let connection = seed(&database_path);
+    connection
+        .execute_batch(
+            "ALTER TABLE workflows DROP COLUMN queue_concurrency;
+             PRAGMA user_version = 7;
+             UPDATE workflows SET route_path = NULL, queue_key = 'reports'
+             WHERE namespace_id = 'alpha';",
+        )
+        .unwrap();
+
+    let old = HttpRegistry::load(&database_path).await.unwrap();
+    assert_eq!(old.queue_concurrency("alpha", "reports"), Some(1));
+    assert_eq!(old.queue_concurrency("beta", "reports"), None);
+
+    migrate_master_database(&connection).unwrap();
+    let migrated = HttpRegistry::load(&database_path).await.unwrap();
+    assert_eq!(migrated.queue_concurrency("alpha", "reports"), Some(1));
+    for sql in [
+        "UPDATE workflows SET queue_concurrency = 0 WHERE namespace_id = 'alpha'",
+        "UPDATE workflows SET queue_concurrency = 17 WHERE namespace_id = 'alpha'",
+        "UPDATE workflows SET queue_concurrency = 2 WHERE namespace_id = 'beta'",
+    ] {
+        assert_eq!(
+            connection.execute(sql, []).unwrap_err().sqlite_error_code(),
+            Some(ErrorCode::ConstraintViolation)
+        );
+    }
+}
+
+#[tokio::test]
 async fn existing_snapshot_does_not_change_on_deployment() {
     let dir = TempDir::new("fiberd_deployment").unwrap();
     let database_path = dir.path().join("master.sqlite");

@@ -6,7 +6,10 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags};
 
-use crate::migrations::SCHEMA_VERSION;
+use crate::{
+    MAX_QUEUE_CONCURRENCY,
+    migrations::{SCHEMA_VERSION, SCHEMA_WITHOUT_QUEUE_CONCURRENCY},
+};
 
 /// A deployed namespace identified by a stable ID and a display name.
 pub struct Namespace {
@@ -69,6 +72,7 @@ pub(crate) struct CronWorkflow {
 pub(crate) struct QueueWorkflow {
     pub workflow: Workflow,
     pub key: String,
+    pub concurrency: usize,
 }
 
 pub(crate) struct EventWorkflow {
@@ -99,6 +103,7 @@ impl Registry {
     /// Load an existing master database off Tokio's async workers.
     ///
     /// This does not migrate the database or open the deployed components.
+    /// Version 7 snapshots use the default of one worker per queue subscription.
     ///
     /// # Errors
     ///
@@ -133,6 +138,16 @@ impl Registry {
 
     pub(crate) fn queue_workflows(&self) -> &[QueueWorkflow] {
         &self.queue
+    }
+
+    /// The configured concurrency for a queue subscription in a namespace.
+    ///
+    /// Returns `None` if the namespace has no subscriber for this delivery key.
+    pub fn queue_concurrency(&self, namespace_id: &str, key: &str) -> Option<usize> {
+        self.queue
+            .iter()
+            .find(|entry| entry.workflow.namespace_id == namespace_id && entry.key == key)
+            .map(|entry| entry.concurrency)
     }
 
     pub(crate) fn event_workflows(&self) -> &[EventWorkflow] {
@@ -181,10 +196,13 @@ impl Registry {
             Connection::open_with_flags(database_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let snapshot = connection.transaction()?;
         let version: i64 = snapshot.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        ensure!(
-            version == SCHEMA_VERSION,
-            "Unsupported master database schema version {version}; expected {SCHEMA_VERSION}"
-        );
+        let queue_concurrency_column = match version {
+            SCHEMA_VERSION => "queue_concurrency",
+            SCHEMA_WITHOUT_QUEUE_CONCURRENCY => "1",
+            _ => anyhow::bail!(
+                "Unsupported master database schema version {version}; expected {SCHEMA_VERSION}"
+            ),
+        };
 
         let namespaces = Self::read_namespaces(&snapshot)?;
         let mut routes = HashMap::new();
@@ -192,18 +210,20 @@ impl Registry {
         let mut queue = Vec::new();
         let mut events = Vec::new();
         {
-            let mut statement = snapshot.prepare(
+            let mut statement = snapshot.prepare(&format!(
                 "SELECT route_path, namespace_id, workflow_id, revision, component_path,
                         working_directory, database_path, sqlite_enabled, kv_enabled,
-                        cron_expression, queue_key, queue_enabled, event_name, events_enabled
-                 FROM workflows",
-            )?;
+                        cron_expression, queue_key, queue_enabled, event_name, events_enabled,
+                        {queue_concurrency_column}
+                 FROM workflows"
+            ))?;
             let rows = statement.query_map([], |row| {
                 Ok((
                     row.get::<_, Option<String>>(0)?,
                     row.get::<_, Option<String>>(9)?,
                     row.get::<_, Option<String>>(10)?,
                     row.get::<_, Option<String>>(12)?,
+                    row.get::<_, i64>(14)?,
                     Workflow {
                         namespace_id: row.get(1)?,
                         workflow_id: row.get(2)?,
@@ -219,7 +239,7 @@ impl Registry {
                 ))
             })?;
             for row in rows {
-                let (path, expression, key, event, workflow) = row?;
+                let (path, expression, key, event, concurrency, workflow) = row?;
                 ensure!(
                     namespaces.contains_key(&workflow.namespace_id),
                     "Workflow '{}/{}' references an unknown namespace",
@@ -234,7 +254,22 @@ impl Registry {
                         workflow,
                         expression,
                     }),
-                    (None, None, Some(key), None) => queue.push(QueueWorkflow { workflow, key }),
+                    (None, None, Some(key), None) => {
+                        let concurrency = usize::try_from(concurrency)
+                            .ok()
+                            .filter(|value| (1..=MAX_QUEUE_CONCURRENCY).contains(value))
+                            .with_context(|| {
+                                format!(
+                                    "Queue concurrency for '{}/{}' must be between 1 and {MAX_QUEUE_CONCURRENCY}",
+                                    workflow.namespace_id, workflow.workflow_id
+                                )
+                            })?;
+                        queue.push(QueueWorkflow {
+                            workflow,
+                            key,
+                            concurrency,
+                        });
+                    }
                     (None, None, None, Some(name)) => events.push(EventWorkflow { workflow, name }),
                     _ => anyhow::bail!(
                         "Workflow '{}/{}' must declare exactly one trigger",

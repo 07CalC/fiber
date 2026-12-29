@@ -20,29 +20,32 @@ use fiber_runtime::{
 use fiber_sqlite::Database;
 use http::{Request, Response, StatusCode};
 use serde_json::{Value, json};
-use tokio::{net::TcpListener, sync::Semaphore, task::JoinSet};
+use tokio::{
+    net::TcpListener,
+    sync::{Semaphore, watch},
+    task::JoinSet,
+};
 
 use crate::{
     Namespace, Registry, Workflow,
     cron::{CronJob, compile_jobs},
     events::{EventSubscriber, compile_subscribers, publishers},
     logging,
-    queue::{QueueConsumer, compile_consumers},
+    queue::{MAX_QUEUE_CONCURRENCY, QueueConsumer, compile_consumers},
 };
 
 const MAX_CRON_RUNS: usize = 16;
-const MAX_QUEUE_RUNS: usize = 16;
 const MAX_EVENT_RUNS: usize = 16;
 
 /// The deployed workflows and their precompiled trigger handlers.
 pub struct Service {
     registry: Registry,
-    runtime: WorkflowRuntime,
+    runtime: Arc<WorkflowRuntime>,
     components: HashMap<PathBuf, HttpComponent>,
     cron_jobs: Vec<Arc<CronJob>>,
     cron_capacity: Semaphore,
     queue_consumers: Vec<Arc<QueueConsumer>>,
-    queue_capacity: Semaphore,
+    queue_capacity: Arc<Semaphore>,
     event_subscribers: Vec<Arc<EventSubscriber>>,
     event_capacity: Semaphore,
     event_publishers: HashMap<String, Publisher>,
@@ -64,8 +67,8 @@ impl Service {
 
     /// Load a deployed registry and compile its workflows using the supplied logger.
     ///
-    /// The master database must already be migrated. Durable service state,
-    /// if needed, is opened in `resources.sqlite` beside it.
+    /// The master database is read without applying migrations. Durable service
+    /// state, if needed, is opened in `resources.sqlite` beside it.
     ///
     /// # Errors
     ///
@@ -135,12 +138,12 @@ impl Service {
             };
             Ok(Self {
                 registry,
-                runtime,
+                runtime: Arc::new(runtime),
                 components,
                 cron_jobs,
                 cron_capacity: Semaphore::new(MAX_CRON_RUNS),
                 queue_consumers,
-                queue_capacity: Semaphore::new(MAX_QUEUE_RUNS),
+                queue_capacity: Arc::new(Semaphore::new(MAX_QUEUE_CONCURRENCY)),
                 event_subscribers,
                 event_capacity: Semaphore::new(MAX_EVENT_RUNS),
                 event_publishers,
@@ -185,14 +188,23 @@ impl Service {
                 }
             });
         }
+        let (queue_shutdown, queue_running) = watch::channel(());
+        let mut queue_dispatchers = JoinSet::new();
         for consumer in &state.queue_consumers {
             let consumer = Arc::clone(consumer);
             let state = Arc::clone(&state);
-            background.spawn(async move {
+            let shutdown = queue_running.clone();
+            queue_dispatchers.spawn(async move {
                 if let Some(namespace) = state.registry.namespace(&consumer.workflow.namespace_id) {
                     let config = state.execution_config(&consumer.workflow, namespace);
                     consumer
-                        .run(&state.runtime, config, &state.queue_capacity, &state.logger)
+                        .run(
+                            &state.runtime,
+                            config,
+                            &state.queue_capacity,
+                            &state.logger,
+                            shutdown,
+                        )
                         .await;
                 }
             });
@@ -223,7 +235,20 @@ impl Service {
             &state.logger,
         )
         .await;
+        // Let each dispatcher cancel and join its workers before draining logs.
+        drop(queue_shutdown);
         background.shutdown().await;
+        while let Some(result) = queue_dispatchers.join_next().await {
+            if let Err(error) = result {
+                state
+                    .logger
+                    .service(
+                        "queue_dispatcher_failed",
+                        json!({"error": error.to_string()}),
+                    )
+                    .await;
+            }
+        }
         state
             .logger
             .service(

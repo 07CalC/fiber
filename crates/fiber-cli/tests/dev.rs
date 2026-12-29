@@ -372,7 +372,14 @@ async fn dev_summarizes_queue_cron_and_event_runs() {
             "*\"",
         ],
         &["publish-report", "events", "HTTP", "/publish"],
-        &["report-worker", "none", "Queue", "\"reports\""],
+        &[
+            "report-worker",
+            "none",
+            "Queue",
+            "\"reports\"",
+            "(concurrency:",
+            "1)",
+        ],
         &["submit-report", "queue", "HTTP", "/reports"],
     ] {
         assert!(
@@ -602,6 +609,162 @@ async fn dev_reports_a_missing_component_before_provisioning_state() {
 }
 
 #[tokio::test]
+async fn dev_rejects_invalid_queue_concurrency_before_provisioning_state() {
+    let project = TempDir::new("fiber_dev_invalid_queue_concurrency").unwrap();
+    let root = project.path();
+    let (_, worker) = reports_project(root);
+    for invalid in [0, fiberd::MAX_QUEUE_CONCURRENCY + 1] {
+        fs::write(
+            worker.join("fiber.toml"),
+            format!("{REPORT_WORKER}\nconcurrency = {invalid}\n"),
+        )
+        .unwrap();
+        let error = dev_error(root).await;
+        assert!(
+            error.contains("Queue trigger concurrency must be between"),
+            "{error}"
+        );
+        assert!(!root.join(".fiber").exists());
+    }
+}
+
+#[tokio::test]
+async fn dev_queue_respects_the_default_and_configured_subscription_limits() {
+    for concurrency in [None, Some(2)] {
+        let project = TempDir::new("fiber_dev_queue_workers").unwrap();
+        let root = project.path();
+        let (_, worker) = reports_project(root);
+        fs::copy(
+            guest_component("queue_concurrency.wasm"),
+            worker.join("queue_workflow.wasm"),
+        )
+        .unwrap();
+        if let Some(limit) = concurrency {
+            fs::write(
+                worker.join("fiber.toml"),
+                format!("{REPORT_WORKER}\nconcurrency = {limit}\n"),
+            )
+            .unwrap();
+        }
+        let limit = concurrency.unwrap_or(1);
+        let (_service, address, banner) = start_with_banner(dev_command(root)).await;
+        assert!(
+            banner.contains(&format!("Queue \"reports\" (concurrency: {limit})")),
+            "{banner}"
+        );
+        assert!(
+            inspect_stdout(root, &[])
+                .await
+                .contains(&format!("Concurrency: {limit}"))
+        );
+
+        let files = root.join(".fiber/namespaces/reports/workflows/report-worker/files");
+        let mut jobs = Vec::new();
+        for _ in 0..=limit {
+            jobs.push(submit_report(address, "gated report").await);
+        }
+        for job in &jobs[..limit] {
+            assert_eq!(report_output(&files, job).await, "started");
+        }
+        let waiting = &jobs[limit];
+        assert_queue_job_waits(root, &files, waiting).await;
+        release_queue_job(&files, &jobs[0]);
+        assert_eq!(report_output(&files, waiting).await, "started");
+        for job in &jobs[1..] {
+            release_queue_job(&files, job);
+        }
+        assert_queue_drained(root).await;
+    }
+}
+
+#[tokio::test]
+async fn dev_queue_subscriptions_share_the_daemon_limit() {
+    let project = TempDir::new("fiber_dev_queue_capacity").unwrap();
+    let root = project.path();
+    let (_, first_worker) = reports_project(root);
+    let second_worker = root.join("workflows/second-worker");
+    fs::create_dir(&second_worker).unwrap();
+    let first = REPORT_WORKER.to_owned();
+    let second = REPORT_WORKER
+        .replace("id = \"report-worker\"", "id = \"second-worker\"")
+        .replace("key = \"reports\"", "key = \"second\"");
+    let limit = fiberd::MAX_QUEUE_CONCURRENCY;
+    for (directory, manifest) in [(&first_worker, first), (&second_worker, second)] {
+        fs::write(
+            directory.join("fiber.toml"),
+            format!("{manifest}\nconcurrency = {limit}\n"),
+        )
+        .unwrap();
+        fs::copy(
+            guest_component("queue_concurrency.wasm"),
+            directory.join("queue_workflow.wasm"),
+        )
+        .unwrap();
+    }
+
+    let (_service, _) = start(root).await;
+    let queue = fiber_queue::Store::open(root.join(".fiber/service/resources.sqlite"))
+        .unwrap()
+        .namespace("reports");
+    let mut jobs = Vec::new();
+    for _ in 0..limit {
+        jobs.push(queue.enqueue("reports".into(), vec![]).await.unwrap());
+    }
+    let first_files = root.join(".fiber/namespaces/reports/workflows/report-worker/files");
+    for job in &jobs {
+        assert_eq!(report_output(&first_files, job).await, "started");
+    }
+
+    let second_files = root.join(".fiber/namespaces/reports/workflows/second-worker/files");
+    let waiting = queue.enqueue("second".into(), vec![]).await.unwrap();
+    assert_queue_job_waits(root, &second_files, &waiting).await;
+    release_queue_job(&first_files, &jobs[0]);
+    assert_eq!(report_output(&second_files, &waiting).await, "started");
+    release_queue_job(&second_files, &waiting);
+    for job in &jobs[1..] {
+        release_queue_job(&first_files, job);
+    }
+    assert_queue_drained(root).await;
+}
+
+async fn assert_queue_job_waits(root: &Path, files: &Path, id: &str) {
+    assert!(
+        timeout(Duration::from_millis(400), report_output(files, id))
+            .await
+            .is_err(),
+        "job {id} started before there was capacity"
+    );
+    let path = root.join(".fiber/service/resources.sqlite");
+    let job = fiber_queue::inspect_job(&path, "reports", id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(job.state, fiber_queue::JobState::Pending);
+    assert_eq!(job.attempt, 0);
+}
+
+fn release_queue_job(files: &Path, id: &str) {
+    fs::write(files.join(format!("release-{id}")), "").unwrap();
+}
+
+async fn assert_queue_drained(root: &Path) {
+    let connection =
+        rusqlite::Connection::open(root.join(".fiber/service/resources.sqlite")).unwrap();
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let remaining: u32 = connection
+                .query_row("SELECT count(*) FROM queue_jobs", [], |row| row.get(0))
+                .unwrap();
+            if remaining == 0 {
+                return;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("timed out waiting for the queue jobs to be acknowledged");
+}
+
+#[tokio::test]
 async fn inspect_lists_the_last_successful_local_deployment() {
     let project = TempDir::new("fiber_inspect_workflows").unwrap();
     let root = project.path();
@@ -615,7 +778,7 @@ async fn inspect_lists_the_last_successful_local_deployment() {
     let output = inspect_stdout(root, &[]).await;
     assert!(output.contains("Namespace: reports"), "{output}");
     assert!(
-        output.contains("report-worker (revision \"dev\")\n    Trigger: queue \"reports\"\n    Permissions: none"),
+        output.contains("report-worker (revision \"dev\")\n    Trigger: queue \"reports\"\n    Permissions: none\n    Concurrency: 1"),
         "{output}"
     );
     assert!(

@@ -19,7 +19,8 @@ deployments in a shared `workflows` table that requires exactly one HTTP or
 cron trigger per workflow. [`0006_queue_workflows.sql`](migrations/0006_queue_workflows.sql)
 adds the queue trigger and enqueue permission.
 [`0007_event_workflows.sql`](migrations/0007_event_workflows.sql) adds event
-subscriptions and publish permission. Display names can
+subscriptions and publish permission. [`0008_queue_concurrency.sql`](migrations/0008_queue_concurrency.sql)
+adds the per-subscription queue concurrency limit, defaulting to one. Display names can
 change; routes and resource scope still use the stable ID. Each deployment
 records its revision and provisioned component, working directory, and
 database paths. Store absolute paths in
@@ -28,8 +29,9 @@ resources; the daemon loads the component and opens the guest mount when needed.
 Secret values must not be stored in `namespace_environment`; secret resolution
 is not part of the HTTP prototype.
 
-Apply any missing migrations in order before loading an existing master
-database. The registry loader does not run migrations.
+Apply any missing migrations in order before updating an existing master
+database. The registry loader does not run migrations; it reads version 7
+snapshots with queue concurrency set to one.
 
 For local development, [`fiber dev`](../fiber-cli/README.md) sets up and
 migrates a project-local database and starts the service for you.
@@ -67,6 +69,7 @@ sqlite3 -bail "$db" < crates/fiberd/migrations/0004_workflow_kv.sql
 sqlite3 -bail "$db" < crates/fiberd/migrations/0005_cron_workflows.sql
 sqlite3 -bail "$db" < crates/fiberd/migrations/0006_queue_workflows.sql
 sqlite3 -bail "$db" < crates/fiberd/migrations/0007_event_workflows.sql
+sqlite3 -bail "$db" < crates/fiberd/migrations/0008_queue_concurrency.sql
 sqlite3 -bail "$db" < crates/fiberd/tests/fixtures/deployed_http.sql
 sqlite3 -bail "$db" <<SQL
 UPDATE workflows
@@ -196,6 +199,10 @@ the receiving guest may renew the lease or acknowledge the job through the
 without acknowledging leaves the job available after expiry. Use the stable
 job ID to make effects safe to repeat. Each namespace can have only one
 subscriber per delivery key, and pending jobs do not need an active subscriber.
+Set `queue_concurrency` on a queue workflow to allow up to 16 simultaneous jobs
+for its key. The daemon shares 16 queue slots across all subscriptions.
+Concurrent jobs may complete out of order. Once a lease expires, a new attempt
+can start even if the previous guest is still running.
 
 ## Try a durable event workflow
 
