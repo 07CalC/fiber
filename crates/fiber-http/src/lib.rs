@@ -125,6 +125,26 @@ where
     Handler: Fn(Request<RequestBody>) -> HandlerFuture + Clone + Send + 'static,
     HandlerFuture: Future<Output = Response<Bytes>> + Send + 'static,
 {
+    serve_with_access_filter(listener, handler, shutdown, logger, |_| true).await
+}
+
+/// Serve HTTP with access summaries limited to paths accepted by the filter.
+///
+/// The filter runs before the handler, so it also controls summaries for
+/// rejected and timed-out requests.
+/// # Errors
+/// Returns an I/O error if the listener fails to accept a connection.
+pub async fn serve_with_access_filter<Handler, HandlerFuture>(
+    listener: TcpListener,
+    handler: Handler,
+    shutdown: impl Future<Output = ()>,
+    logger: &Logger,
+    log_access: impl Fn(&str) -> bool + Clone + Send + 'static,
+) -> io::Result<()>
+where
+    Handler: Fn(Request<RequestBody>) -> HandlerFuture + Send + Clone + 'static,
+    HandlerFuture: Future<Output = Response<Bytes>> + Send + 'static,
+{
     let mut connections = JoinSet::new();
     tokio::pin!(shutdown);
     let result = loop {
@@ -142,9 +162,10 @@ where
                 };
                 let handler = handler.clone();
                 let logger = logger.clone();
+                let log_access = log_access.clone();
                 connections.spawn(async move {
                     let service = service_fn(move |mut request: Request<RequestBody>| {
-                        let summary = logger.summarizes_http().then(|| {
+                        let summary = (logger.summarizes_http() && log_access(request.uri().path())).then(|| {
                             (
                                 logger.clone(),
                                 request.method().to_string(),

@@ -20,8 +20,10 @@ cron trigger per workflow. [`0006_queue_workflows.sql`](migrations/0006_queue_wo
 adds the queue trigger and enqueue permission.
 [`0007_event_workflows.sql`](migrations/0007_event_workflows.sql) adds event
 subscriptions and publish permission. [`0008_queue_concurrency.sql`](migrations/0008_queue_concurrency.sql)
-adds the per-subscription queue concurrency limit, defaulting to one. Display names can
-change; routes and resource scope still use the stable ID. Each deployment
+adds the per-subscription queue concurrency limit, defaulting to one.
+[`0009_disable_logs.sql`](migrations/0009_disable_logs.sql) adds an opt-out
+for logging at the namespace and workflow levels. Display names can change,
+and routes and resource scope use the stable ID. Each deployment
 records its revision and provisioned component, working directory, and
 database paths. Store absolute paths in
 deployment records. The registry loader neither provisions nor opens those
@@ -30,8 +32,8 @@ Secret values must not be stored in `namespace_environment`; secret resolution
 is not part of the HTTP prototype.
 
 Apply any missing migrations in order before updating an existing master
-database. The registry loader does not run migrations; it reads version 7
-snapshots with queue concurrency set to one.
+database. The registry loader reads version 7 and version 8 snapshots with
+logging enabled. Version 7 also uses the default queue concurrency of one.
 
 For local development, [`fiber dev`](../fiber-cli/README.md) sets up and
 migrates a project-local database and starts the service for you.
@@ -43,6 +45,13 @@ database, including the bound listen address. It writes each HTTP, cron, queue,
 and event run to `logs/invocations/<invocation-id>.jsonl`. Each file contains
 the trigger context, captured guest stdout and stderr, and the outcome. The
 daemon opens the invocation log before running the guest.
+
+The deployed registry stores the manifest's `disable_logs` policy. Set
+`workflows.disable_logs = 1` or `namespaces.disable_logs = 1` when writing the
+registry directly. A namespace setting applies to all of its workflows. When
+every deployed workflow disables logs, `fiberd` starts without opening or
+creating log files. In a mixed deployment, the service log and invocation
+files for workflows with logging enabled are available.
 
 To follow service logs in the demos below, run `tail -f "$demo/logs/service.jsonl"`.
 The daemon drains pending log records on Ctrl-C or Unix SIGTERM.
@@ -70,6 +79,7 @@ sqlite3 -bail "$db" < crates/fiberd/migrations/0005_cron_workflows.sql
 sqlite3 -bail "$db" < crates/fiberd/migrations/0006_queue_workflows.sql
 sqlite3 -bail "$db" < crates/fiberd/migrations/0007_event_workflows.sql
 sqlite3 -bail "$db" < crates/fiberd/migrations/0008_queue_concurrency.sql
+sqlite3 -bail "$db" < crates/fiberd/migrations/0009_disable_logs.sql
 sqlite3 -bail "$db" < crates/fiberd/tests/fixtures/deployed_http.sql
 sqlite3 -bail "$db" <<SQL
 UPDATE workflows

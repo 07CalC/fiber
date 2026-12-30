@@ -182,6 +182,50 @@ async fn saves_http_context_guest_output_and_outcomes_in_separate_files() {
 }
 
 #[tokio::test]
+async fn file_logging_skips_muted_workflows_and_namespaces() {
+    let dir = TempDir::new("fiberd_disabled_logs").unwrap();
+    let master = dir.path().join("master.sqlite");
+    let connection = seed_deployments(&master, "examples/http_logging.wasm");
+    connection
+        .execute_batch(
+            "UPDATE namespaces SET disable_logs = 1 WHERE id = 'alpha';
+             INSERT INTO workflows (
+                 namespace_id, workflow_id, revision, route_path, component_path,
+                 working_directory, database_path, disable_logs
+             )
+             SELECT 'beta', 'private', revision, '/private', component_path,
+                    working_directory, database_path, 1
+             FROM workflows WHERE route_path = '/beta';",
+        )
+        .unwrap();
+    let logs = dir.path().join("logs");
+    let server = TestServer::with_file_logs(&master, &logs).await;
+    for path in ["/alpha", "/private", "/beta"] {
+        assert_eq!(request(server.address, "GET", path, "").await.0, 200);
+    }
+    assert_eq!(
+        request(
+            server.address,
+            "POST",
+            "/private",
+            &"a".repeat(1024 * 1024 + 1)
+        )
+        .await
+        .0,
+        413
+    );
+    server.stop().await;
+
+    let runs = invocation_logs(&logs);
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0][0]["fields"]["path"], "/beta");
+    assert!(runs[0].iter().any(|line| line["source"] == "guest_stderr"));
+    let service = fs::read_to_string(logs.join("service.jsonl")).unwrap();
+    assert!(service.contains("listening"));
+    assert!(!service.contains("/private"), "{service}");
+}
+
+#[tokio::test]
 async fn routes_http_to_a_wasi_guest_with_namespace_environment_and_files() {
     let dir = TempDir::new("fiberd_http_workflow").unwrap();
     let master = dir.path().join("master.sqlite");
@@ -687,6 +731,7 @@ fn seed_deployments(master: &Path, component: &str) -> Connection {
         include_str!("../migrations/0006_queue_workflows.sql"),
         include_str!("../migrations/0007_event_workflows.sql"),
         include_str!("../migrations/0008_queue_concurrency.sql"),
+        include_str!("../migrations/0009_disable_logs.sql"),
         include_str!("fixtures/deployed_http.sql"),
     ] {
         connection.execute_batch(sql).unwrap();

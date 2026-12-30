@@ -28,6 +28,12 @@ goes to stdout; the combined log stream goes to stderr. Run `fiber dev --verbose
 also see full invocation records, including invocation IDs and runtime errors.
 See [`fiber-log`](../fiber-log/README.md) for production log locations and output limits.
 
+Set `disable_logs = true` at the top level of a workflow's `fiber.toml`, before
+any tables, to discard its invocation logs, HTTP access lines, and guest stdout
+and stderr in both `fiber dev` and `fiberd`. The default is `false`. Set the
+same option in a namespace manifest to silence all workflows in that namespace.
+The setting applies with `--verbose` and takes effect on the next deployment.
+
 ## Start a project
 
 With `fiber` and Rust installed:
@@ -178,7 +184,7 @@ fiber inspect job "$job_id"
 ```
 
 `fiber inspect` lists each deployed workflow's revision, trigger, enabled
-permissions, and host directory mounted at guest `/`. It reads the last
+permissions, disabled logging, and host directory mounted at guest `/`. It reads the last
 successful deployment, even if the manifests have changed or `fiber dev` has
 stopped.
 

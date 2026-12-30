@@ -8,7 +8,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use fiber_log::Logger;
-use fiberd::Service;
+use fiberd::{Registry, Service};
 use rusqlite::{Connection, OpenFlags, Transaction, params};
 use tempfile::NamedTempFile;
 
@@ -40,12 +40,15 @@ pub(crate) async fn load(directory: PathBuf, verbose: bool) -> Result<(Service, 
     let (deployment, snapshot) = tokio::task::spawn_blocking(move || prepare(&directory))
         .await
         .context("Dev project setup task failed")??;
-    let logger = if verbose {
+    let registry = Registry::load(snapshot.path()).await?;
+    let logger = if registry.logs_disabled() {
+        Logger::disabled()
+    } else if verbose {
         Logger::verbose_dev_console()?
     } else {
         Logger::dev_console()?
     };
-    let service = Service::load_with_logger(snapshot.path(), logger).await?;
+    let service = Service::load_registry(snapshot.path(), registry, logger).await?;
 
     tokio::task::spawn_blocking(move || {
         snapshot
@@ -113,8 +116,12 @@ fn write_deployment(database: &Path, project: &Project, workflows_dir: &Path) ->
 
     let transaction = connection.transaction()?;
     transaction.execute(
-        "INSERT INTO namespaces (id, name) VALUES (?1, ?2)",
-        params![project.namespace_id, project.namespace_name],
+        "INSERT INTO namespaces (id, name, disable_logs) VALUES (?1, ?2, ?3)",
+        params![
+            project.namespace_id,
+            project.namespace_name,
+            project.disable_logs
+        ],
     )?;
     for workflow in &project.workflows {
         write_workflow(&transaction, &project.namespace_id, workflows_dir, workflow)
@@ -151,8 +158,9 @@ fn write_workflow(
         "INSERT INTO workflows (
              namespace_id, workflow_id, revision, route_path, cron_expression,
              queue_key, event_name, component_path, working_directory, database_path,
-             sqlite_enabled, kv_enabled, queue_enabled, events_enabled, queue_concurrency
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+             sqlite_enabled, kv_enabled, queue_enabled, events_enabled, queue_concurrency,
+             disable_logs
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
         params![
             namespace,
             manifest.id,
@@ -169,6 +177,7 @@ fn write_workflow(
             permissions.queue,
             permissions.events,
             concurrency as i64,
+            manifest.disable_logs,
         ],
     )?;
     Ok(())

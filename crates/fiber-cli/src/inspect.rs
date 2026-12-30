@@ -111,6 +111,9 @@ fn write_workflow(
     )?;
     writeln!(output, "    Trigger: {kind} {target:?}")?;
     writeln!(output, "    Permissions: {}", permissions.label())?;
+    if workflow.disable_logs {
+        writeln!(output, "    Logging: disabled")?;
+    }
     if let WorkflowTrigger::Queue(key) = trigger
         && let Some(concurrency) = registry.queue_concurrency(&workflow.namespace_id, key)
     {

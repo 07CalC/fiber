@@ -16,6 +16,7 @@ pub(crate) const LOCAL_NAMESPACE: &str = "dev";
 pub(crate) struct Project {
     pub(crate) namespace_id: String,
     pub(crate) namespace_name: String,
+    pub(crate) disable_logs: bool,
     pub(crate) workflows: Vec<WorkflowManifest>,
 }
 
@@ -26,6 +27,8 @@ struct NamespaceManifest {
     id: String,
     name: Option<String>,
     workflows: PathBuf,
+    #[serde(default)]
+    disable_logs: bool,
 }
 
 #[derive(Deserialize)]
@@ -38,6 +41,8 @@ pub(crate) struct WorkflowManifest {
     pub(crate) revision: String,
     pub(crate) component: PathBuf,
     pub(crate) trigger: Trigger,
+    #[serde(default)]
+    pub(crate) disable_logs: bool,
     #[serde(default)]
     pub(crate) permissions: Permissions,
 }
@@ -102,6 +107,7 @@ impl Project {
             Kind::Workflow => Ok(Self {
                 namespace_id: LOCAL_NAMESPACE.into(),
                 namespace_name: "Development".into(),
+                disable_logs: false,
                 workflows: vec![WorkflowManifest::load(path, table)?],
             }),
             Kind::Namespace => {
@@ -113,6 +119,7 @@ impl Project {
                 Ok(Self {
                     namespace_name: manifest.name.unwrap_or_else(|| manifest.id.clone()),
                     namespace_id: manifest.id,
+                    disable_logs: manifest.disable_logs,
                     workflows,
                 })
             }

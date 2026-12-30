@@ -11,7 +11,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use fiber_log::Logger;
-use fiberd::Service;
+use fiberd::{Registry, Service};
 use serde_json::json;
 use tokio::net::TcpListener;
 
@@ -39,14 +39,22 @@ async fn main() -> Result<ExitCode> {
         .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 3000)));
     ensure!(arguments.next().is_none(), "{USAGE}");
 
-    let directory = database
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."))
-        .join("logs");
-    let logger = Logger::files(&directory)
-        .with_context(|| format!("Could not open logs in '{}'", directory.display()))?;
-    let result = run(&database, address, &logger).await;
+    let registry = Registry::load(&database).await;
+    let logger = if registry.as_ref().is_ok_and(Registry::logs_disabled) {
+        Logger::disabled()
+    } else {
+        let directory = database
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .join("logs");
+        Logger::files(&directory)
+            .with_context(|| format!("Could not open logs in '{}'", directory.display()))?
+    };
+    let result = match registry {
+        Ok(registry) => run(&database, registry, address, &logger).await,
+        Err(error) => Err(error),
+    };
     let exit = match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -60,8 +68,13 @@ async fn main() -> Result<ExitCode> {
     Ok(exit)
 }
 
-async fn run(database: &Path, address: SocketAddr, logger: &Logger) -> Result<()> {
-    let service = Service::load_with_logger(database, logger.clone()).await?;
+async fn run(
+    database: &Path,
+    registry: Registry,
+    address: SocketAddr,
+    logger: &Logger,
+) -> Result<()> {
+    let service = Service::load_registry(database, registry, logger.clone()).await?;
     let listener = TcpListener::bind(address)
         .await
         .with_context(|| format!("Could not listen on {address}"))?;

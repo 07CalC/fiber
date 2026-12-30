@@ -36,6 +36,7 @@ use crate::{
 
 const MAX_CRON_RUNS: usize = 16;
 const MAX_EVENT_RUNS: usize = 16;
+static DISABLED_LOGGER: Logger = Logger::disabled();
 
 /// The deployed workflows and their precompiled trigger handlers.
 pub struct Service {
@@ -62,7 +63,13 @@ impl Service {
     /// Returns an error if the console logger cannot start or if the registry,
     /// a component, a trigger, or a service database cannot be prepared.
     pub async fn load(database_path: impl AsRef<Path>) -> Result<Self> {
-        Self::load_with_logger(database_path, Logger::console()?).await
+        let registry = Registry::load(&database_path).await?;
+        let logger = if registry.logs_disabled() {
+            Logger::disabled()
+        } else {
+            Logger::console()?
+        };
+        Self::load_registry(database_path, registry, logger).await
     }
 
     /// Load a deployed registry and compile its workflows using the supplied logger.
@@ -75,8 +82,25 @@ impl Service {
     /// Returns an error if the registry, component, trigger configuration,
     /// or service database cannot be prepared.
     pub async fn load_with_logger(database_path: impl AsRef<Path>, logger: Logger) -> Result<Self> {
-        let database_path = database_path.as_ref().to_owned();
         let registry = Registry::load(&database_path).await?;
+        Self::load_registry(database_path, registry, logger).await
+    }
+
+    /// Compile workflows from a registry snapshot already loaded from this database.
+    /// The database path locates the durable service state.
+    /// # Errors
+    /// Returns an error if a workflow or service resource cannot be prepared.
+    pub async fn load_registry(
+        database_path: impl AsRef<Path>,
+        registry: Registry,
+        logger: Logger,
+    ) -> Result<Self> {
+        let database_path = database_path.as_ref().to_owned();
+        let logger = if registry.logs_disabled() {
+            Logger::disabled()
+        } else {
+            logger
+        };
         tokio::task::spawn_blocking(move || {
             let runtime = WorkflowRuntime::new()?;
             let mut components = HashMap::new();
@@ -183,8 +207,13 @@ impl Service {
                 // The namespace was checked when loading this registry snapshot.
                 if let Some(namespace) = state.registry.namespace(&job.workflow.namespace_id) {
                     let config = state.execution_config(&job.workflow, namespace);
-                    job.run(&state.runtime, config, &state.cron_capacity, &state.logger)
-                        .await;
+                    job.run(
+                        &state.runtime,
+                        config,
+                        &state.cron_capacity,
+                        state.logger_for(&job.workflow),
+                    )
+                    .await;
                 }
             });
         }
@@ -202,7 +231,7 @@ impl Service {
                             &state.runtime,
                             config,
                             &state.queue_capacity,
-                            &state.logger,
+                            state.logger_for(&consumer.workflow),
                             shutdown,
                         )
                         .await;
@@ -217,12 +246,17 @@ impl Service {
                 {
                     let config = state.execution_config(&subscriber.workflow, namespace);
                     subscriber
-                        .run(&state.runtime, config, &state.event_capacity, &state.logger)
+                        .run(
+                            &state.runtime,
+                            config,
+                            &state.event_capacity,
+                            state.logger_for(&subscriber.workflow),
+                        )
                         .await;
                 }
             });
         }
-        let result = fiber_http::serve_with_logger(
+        let result = fiber_http::serve_with_access_filter(
             listener,
             {
                 let state = Arc::clone(&state);
@@ -233,6 +267,15 @@ impl Service {
             },
             shutdown,
             &state.logger,
+            {
+                let state = Arc::clone(&state);
+                move |path| {
+                    state
+                        .registry
+                        .resolve(path)
+                        .is_none_or(|route| !route.workflow.disable_logs)
+                }
+            },
         )
         .await;
         // Let each dispatcher cancel and join its workers before draining logs.
@@ -261,7 +304,8 @@ impl Service {
 
     async fn handle(&self, request: Request<RequestBody>) -> Response<Bytes> {
         let Some(route) = self.registry.resolve(request.uri().path()) else {
-            self.log_http_rejection(
+            Self::log_http_rejection(
+                &self.logger,
                 request.method().as_str(),
                 request.uri().path(),
                 StatusCode::NOT_FOUND,
@@ -269,8 +313,10 @@ impl Service {
             .await;
             return response(StatusCode::NOT_FOUND, "No workflow for this path\n");
         };
+        let logger = self.logger_for(route.workflow);
         let Some(component) = self.components.get(&route.workflow.component_path) else {
-            self.log_http_rejection(
+            Self::log_http_rejection(
+                logger,
                 request.method().as_str(),
                 request.uri().path(),
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -284,13 +330,12 @@ impl Service {
         let request = match buffer_request(request).await {
             Ok(request) => request,
             Err(RequestBodyError::TooLarge) => {
-                self.log_http_rejection(&method, &path, StatusCode::PAYLOAD_TOO_LARGE)
+                Self::log_http_rejection(logger, &method, &path, StatusCode::PAYLOAD_TOO_LARGE)
                     .await;
                 return response(StatusCode::PAYLOAD_TOO_LARGE, "Request body too large\n");
             }
             Err(RequestBodyError::Invalid) => {
-                self.log_http_rejection(&method, &path, StatusCode::BAD_REQUEST)
-                    .await;
+                Self::log_http_rejection(logger, &method, &path, StatusCode::BAD_REQUEST).await;
                 return response(StatusCode::BAD_REQUEST, "Invalid request body\n");
             }
         };
@@ -300,7 +345,7 @@ impl Service {
             path,
             body_bytes: request.body().len(),
         };
-        let Ok(invocation) = logging::begin(&self.logger, route.workflow, trigger).await else {
+        let Ok(invocation) = logging::begin(logger, route.workflow, trigger).await else {
             return response(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Could not open invocation log\n",
@@ -328,8 +373,16 @@ impl Service {
         }
     }
 
-    async fn log_http_rejection(&self, method: &str, path: &str, status: StatusCode) {
-        self.logger
+    fn logger_for(&self, workflow: &Workflow) -> &Logger {
+        if workflow.disable_logs {
+            &DISABLED_LOGGER
+        } else {
+            &self.logger
+        }
+    }
+
+    async fn log_http_rejection(logger: &Logger, method: &str, path: &str, status: StatusCode) {
+        logger
             .service(
                 "http_rejected",
                 json!({

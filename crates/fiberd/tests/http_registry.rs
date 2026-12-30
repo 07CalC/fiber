@@ -221,7 +221,9 @@ async fn queue_concurrency_defaults_to_one_before_and_after_migration() {
     let connection = seed(&database_path);
     connection
         .execute_batch(
-            "ALTER TABLE workflows DROP COLUMN queue_concurrency;
+            "ALTER TABLE namespaces DROP COLUMN disable_logs;
+             ALTER TABLE workflows DROP COLUMN disable_logs;
+             ALTER TABLE workflows DROP COLUMN queue_concurrency;
              PRAGMA user_version = 7;
              UPDATE workflows SET route_path = NULL, queue_key = 'reports'
              WHERE namespace_id = 'alpha';",
@@ -229,6 +231,7 @@ async fn queue_concurrency_defaults_to_one_before_and_after_migration() {
         .unwrap();
 
     let old = HttpRegistry::load(&database_path).await.unwrap();
+    assert!(!old.logs_disabled());
     assert_eq!(old.queue_concurrency("alpha", "reports"), Some(1));
     assert_eq!(old.queue_concurrency("beta", "reports"), None);
 

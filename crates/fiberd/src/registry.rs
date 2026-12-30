@@ -3,12 +3,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use rusqlite::{Connection, OpenFlags};
 
 use crate::{
     MAX_QUEUE_CONCURRENCY,
-    migrations::{SCHEMA_VERSION, SCHEMA_WITHOUT_QUEUE_CONCURRENCY},
+    migrations::{SCHEMA_VERSION, SCHEMA_WITHOUT_LOG_POLICY, SCHEMA_WITHOUT_QUEUE_CONCURRENCY},
 };
 
 /// A deployed namespace identified by a stable ID and a display name.
@@ -17,6 +17,8 @@ pub struct Namespace {
     pub id: String,
     /// Human-readable namespace name.
     pub name: String,
+    /// Whether every workflow in this namespace suppresses logging.
+    pub disable_logs: bool,
     environment: Vec<(String, String)>,
 }
 
@@ -49,6 +51,8 @@ pub struct Workflow {
     pub queue_enabled: bool,
     /// Whether the guest can publish events in its namespace.
     pub events_enabled: bool,
+    /// Whether this workflow suppresses logging, including its namespace policy.
+    pub disable_logs: bool,
 }
 
 /// The trigger selected by a deployed workflow.
@@ -103,7 +107,8 @@ impl Registry {
     /// Load an existing master database off Tokio's async workers.
     ///
     /// This does not migrate the database or open the deployed components.
-    /// Version 7 snapshots use the default of one worker per queue subscription.
+    /// Version 7 snapshots use one worker per queue subscription. Versions 7
+    /// and 8 use the default logging policy.
     ///
     /// # Errors
     ///
@@ -126,6 +131,20 @@ impl Registry {
     /// Look up a namespace by its stable ID, whether or not it has an HTTP route.
     pub fn namespace(&self, id: &str) -> Option<&Namespace> {
         self.namespaces.get(id)
+    }
+
+    /// Whether this deployment can run without a service log writer.
+    pub fn logs_disabled(&self) -> bool {
+        let mut workflows = self.workflows().peekable();
+        if workflows.peek().is_some() {
+            workflows.all(|workflow| workflow.disable_logs)
+        } else {
+            !self.namespaces.is_empty()
+                && self
+                    .namespaces
+                    .values()
+                    .all(|namespace| namespace.disable_logs)
+        }
     }
 
     pub(crate) fn http_workflows(&self) -> impl Iterator<Item = &Workflow> {
@@ -197,14 +216,19 @@ impl Registry {
         let snapshot = connection.transaction()?;
         let version: i64 = snapshot.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         let queue_concurrency_column = match version {
-            SCHEMA_VERSION => "queue_concurrency",
+            SCHEMA_VERSION | SCHEMA_WITHOUT_LOG_POLICY => "queue_concurrency",
             SCHEMA_WITHOUT_QUEUE_CONCURRENCY => "1",
             _ => anyhow::bail!(
                 "Unsupported master database schema version {version}; expected {SCHEMA_VERSION}"
             ),
         };
+        let disable_logs_column = if version >= SCHEMA_VERSION {
+            "disable_logs"
+        } else {
+            "0"
+        };
 
-        let namespaces = Self::read_namespaces(&snapshot)?;
+        let namespaces = Self::read_namespaces(&snapshot, disable_logs_column)?;
         let mut routes = HashMap::new();
         let mut cron = Vec::new();
         let mut queue = Vec::new();
@@ -214,7 +238,7 @@ impl Registry {
                 "SELECT route_path, namespace_id, workflow_id, revision, component_path,
                         working_directory, database_path, sqlite_enabled, kv_enabled,
                         cron_expression, queue_key, queue_enabled, event_name, events_enabled,
-                        {queue_concurrency_column}
+                        {queue_concurrency_column}, {disable_logs_column}
                  FROM workflows"
             ))?;
             let rows = statement.query_map([], |row| {
@@ -235,17 +259,19 @@ impl Registry {
                         kv_enabled: row.get(8)?,
                         queue_enabled: row.get(11)?,
                         events_enabled: row.get(13)?,
+                        disable_logs: row.get(15)?,
                     },
                 ))
             })?;
             for row in rows {
-                let (path, expression, key, event, concurrency, workflow) = row?;
-                ensure!(
-                    namespaces.contains_key(&workflow.namespace_id),
-                    "Workflow '{}/{}' references an unknown namespace",
-                    workflow.namespace_id,
-                    workflow.workflow_id,
-                );
+                let (path, expression, key, event, concurrency, mut workflow) = row?;
+                let namespace = namespaces.get(&workflow.namespace_id).with_context(|| {
+                    format!(
+                        "Workflow '{}/{}' references an unknown namespace",
+                        workflow.namespace_id, workflow.workflow_id,
+                    )
+                })?;
+                workflow.disable_logs |= namespace.disable_logs;
                 match (path, expression, key, event) {
                     (Some(path), None, None, None) => {
                         routes.insert(path, workflow);
@@ -290,13 +316,19 @@ impl Registry {
         })
     }
 
-    fn read_namespaces(snapshot: &Connection) -> Result<HashMap<String, Namespace>> {
+    fn read_namespaces(
+        snapshot: &Connection,
+        disable_logs_column: &str,
+    ) -> Result<HashMap<String, Namespace>> {
         let mut namespaces = HashMap::new();
-        let mut statement = snapshot.prepare("SELECT id, name FROM namespaces")?;
+        let mut statement = snapshot.prepare(&format!(
+            "SELECT id, name, {disable_logs_column} FROM namespaces"
+        ))?;
         let rows = statement.query_map([], |row| {
             Ok(Namespace {
                 id: row.get(0)?,
                 name: row.get(1)?,
+                disable_logs: row.get(2)?,
                 environment: Vec::new(),
             })
         })?;

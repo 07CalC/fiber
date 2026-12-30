@@ -315,6 +315,68 @@ async fn dev_labels_guest_output_and_keeps_http_access_lines_concise() {
 }
 
 #[tokio::test]
+async fn dev_manifest_mutes_workflow_and_namespace_logs_even_in_verbose_mode() {
+    let project = TempDir::new("fiber_dev_disabled_logs").unwrap();
+    let dir = project.path();
+    let workflows = dir.join("workflows");
+    for name in ["private", "public"] {
+        let workflow = workflows.join(name);
+        fs::create_dir_all(&workflow).unwrap();
+        logging_project(&workflow, &format!("/{name}"));
+        let path = workflow.join("fiber.toml");
+        let manifest = fs::read_to_string(&path)
+            .unwrap()
+            .replace("id = \"message\"", &format!("id = \"{name}\""));
+        let setting = if name == "private" {
+            "disable_logs = true\n"
+        } else {
+            ""
+        };
+        fs::write(path, format!("{setting}{manifest}")).unwrap();
+    }
+    let namespace = dir.join("fiber.toml");
+    fs::write(&namespace, REPORTS).unwrap();
+
+    let mut command = dev_command(dir);
+    command.arg("--verbose").stderr(Stdio::piped());
+    let (mut child, address) = start_command(command).await;
+    assert_eq!(request(address, "GET", "/private", "").await.0, 200);
+    assert_eq!(request(address, "GET", "/public", "").await.0, 200);
+    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+    let logs = timeout(Duration::from_secs(5), async {
+        let mut logs = String::new();
+        while let Some(line) = lines.next_line().await.unwrap() {
+            logs.push_str(&line);
+            logs.push('\n');
+            if line.starts_with("[fiber]: GET /public ") && line.ends_with("ms") {
+                return logs;
+            }
+        }
+        panic!("dev logging closed early: {logs}");
+    })
+    .await
+    .unwrap();
+    assert!(logs.contains("invocation_started"), "{logs}");
+    assert!(logs.contains("[public]: handling /public"), "{logs}");
+    assert!(!logs.contains("/private"), "{logs}");
+    child.kill().await.unwrap();
+
+    fs::write(&namespace, format!("{REPORTS}\ndisable_logs = true\n")).unwrap();
+    let mut command = dev_command(dir);
+    command.arg("--verbose").stderr(Stdio::piped());
+    let (mut child, address) = start_command(command).await;
+    assert_eq!(request(address, "GET", "/public", "").await.0, 200);
+    assert_eq!(request(address, "GET", "/missing", "").await.0, 404);
+    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+    assert!(
+        timeout(Duration::from_millis(250), lines.next_line())
+            .await
+            .is_err(),
+        "the muted namespace wrote to stderr or exited"
+    );
+}
+
+#[tokio::test]
 async fn dev_summarizes_queue_cron_and_event_runs() {
     let project = TempDir::new("fiber_dev_background_logs").unwrap();
     let root = project.path();

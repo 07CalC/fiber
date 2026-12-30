@@ -26,6 +26,11 @@ const CHUNK_BYTES: usize = 4096;
 /// One bounded log writer, shared by the daemon and all its invocations.
 #[derive(Clone)]
 pub struct Logger {
+    writer: Option<Writer>,
+}
+
+#[derive(Clone)]
+struct Writer {
     sender: mpsc::Sender<Command>,
     files: bool,
     dev_console: bool,
@@ -47,6 +52,11 @@ enum Command {
 }
 
 impl Logger {
+    /// Discard records and guest output without starting a writer.
+    pub const fn disabled() -> Self {
+        Self { writer: None }
+    }
+
     /// Start a writer that sends structured records to stderr.
     ///
     /// # Errors
@@ -141,24 +151,29 @@ impl Logger {
                 }
             })?;
         Ok(Self {
-            sender,
-            files,
-            dev_console,
-            active: Arc::new(Semaphore::new(QUEUE_CAPACITY / 2)),
+            writer: Some(Writer {
+                sender,
+                files,
+                dev_console,
+                active: Arc::new(Semaphore::new(QUEUE_CAPACITY / 2)),
+            }),
         })
     }
 
     /// Whether the sink expects HTTP access summaries.
     pub fn summarizes_http(&self) -> bool {
-        self.dev_console
+        self.writer
+            .as_ref()
+            .is_some_and(|writer| writer.dev_console)
     }
 
     /// Queue a concise HTTP access line if this is a development console.
     ///
     /// Pass the path without query parameters. This can wait for writer capacity.
     pub async fn http_access(&self, method: String, path: String, status: u16, elapsed: Duration) {
-        if self.dev_console
-            && self
+        if let Some(writer) = &self.writer
+            && writer.dev_console
+            && writer
                 .sender
                 .send(Command::HttpAccess {
                     method,
@@ -178,9 +193,17 @@ impl Logger {
     /// This can wait for writer capacity. Sink failures are reported by the
     /// writer rather than returned to the caller.
     pub async fn service(&self, event: &'static str, fields: Value) {
+        let Some(writer) = &self.writer else {
+            return;
+        };
         let entry = Entry::new("service", event, fields);
-        if self.sender.send(Command::Write(None, entry)).await.is_err() {
-            let prefix = if self.dev_console { "[fiber]: " } else { "" };
+        if writer
+            .sender
+            .send(Command::Write(None, entry))
+            .await
+            .is_err()
+        {
+            let prefix = if writer.dev_console { "[fiber]: " } else { "" };
             eprintln!("{prefix}Log writer unavailable: {event}");
         }
     }
@@ -194,36 +217,49 @@ impl Logger {
     /// Returns an I/O error if the writer is unavailable or cannot open and
     /// start the invocation file.
     pub async fn begin(&self, context: Context) -> io::Result<Invocation> {
-        let active = self.active.clone().acquire_owned().await.map_err(closed)?;
+        let Some(writer) = &self.writer else {
+            return Ok(Invocation(None));
+        };
+        let active = writer
+            .active
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(closed)?;
         // Reserve space for completion even when the guest fills the queue.
-        let finish = self.sender.clone().reserve_owned().await.map_err(closed)?;
-        let start = self.sender.reserve().await.map_err(closed)?;
+        let finish = writer
+            .sender
+            .clone()
+            .reserve_owned()
+            .await
+            .map_err(closed)?;
+        let start = writer.sender.reserve().await.map_err(closed)?;
         let run = Arc::new(Run::new(context));
         let entry = Entry::new("runtime", "invocation_started", json!(&run.context.trigger));
         let (ready, started) = oneshot::channel();
         start.send(Command::Start(
             run.clone(),
             entry,
-            self.files.then_some(ready),
+            writer.files.then_some(ready),
         ));
-        let mut invocation = Invocation {
-            output: Output {
-                sender: self.sender.clone(),
+        let mut invocation = ActiveInvocation {
+            output: Arc::new(ActiveOutput {
+                sender: writer.sender.clone(),
                 run,
-                budget: Arc::new(Mutex::new(Budget::default())),
-                dev_console: self.dev_console,
-            },
+                budget: Mutex::new(Budget::default()),
+                dev_console: writer.dev_console,
+            }),
             started: Instant::now(),
             finish: Some(finish),
             _active: active,
         };
-        if self.files
+        if writer.files
             && let Err(error) = started.await.map_err(closed)?
         {
             invocation.finish.take();
             return Err(error);
         }
-        Ok(invocation)
+        Ok(Invocation(Some(invocation)))
     }
 
     /// Wait for records already submitted to the writer, such as during shutdown.
@@ -235,8 +271,12 @@ impl Logger {
     ///
     /// Returns an I/O error if the writer cannot process the barrier.
     pub async fn flush(&self) -> io::Result<()> {
+        let Some(writer) = &self.writer else {
+            return Ok(());
+        };
         let (done, drained) = oneshot::channel();
-        self.sender
+        writer
+            .sender
             .send(Command::Flush(done))
             .await
             .map_err(closed)?;
@@ -249,8 +289,10 @@ fn closed(_: impl std::fmt::Debug) -> io::Error {
 }
 
 /// A live invocation log. Dropping it without finishing records cancellation.
-pub struct Invocation {
-    output: Output,
+pub struct Invocation(Option<ActiveInvocation>);
+
+struct ActiveInvocation {
+    output: Arc<ActiveOutput>,
     started: Instant,
     finish: Option<mpsc::OwnedPermit<Command>>,
     _active: OwnedSemaphorePermit,
@@ -259,14 +301,18 @@ pub struct Invocation {
 impl Invocation {
     /// Get the guest output sink for this invocation.
     pub fn output(&self) -> Output {
-        self.output.clone()
+        Output(self.0.as_ref().map(|run| Arc::clone(&run.output)))
     }
 
     /// Submit the completion record and stop accepting guest output.
-    pub fn finish(mut self, outcome: Value) {
-        self.record_finish(outcome);
+    pub fn finish(self, outcome: Value) {
+        if let Some(mut run) = self.0 {
+            run.record_finish(outcome);
+        }
     }
+}
 
+impl ActiveInvocation {
     fn record_finish(&mut self, outcome: Value) {
         if let Some(permit) = self.finish.take() {
             let mut budget = self
@@ -289,7 +335,7 @@ impl Invocation {
     }
 }
 
-impl Drop for Invocation {
+impl Drop for ActiveInvocation {
     fn drop(&mut self) {
         if self.finish.is_some() {
             self.record_finish(json!({"kind": "cancelled"}));
@@ -307,10 +353,13 @@ struct Budget {
 
 /// Nonblocking guest output scoped to exactly one invocation.
 #[derive(Clone, Debug)]
-pub struct Output {
+pub struct Output(Option<Arc<ActiveOutput>>);
+
+#[derive(Debug)]
+struct ActiveOutput {
     sender: mpsc::Sender<Command>,
     run: Arc<Run>,
-    budget: Arc<Mutex<Budget>>,
+    budget: Mutex<Budget>,
     dev_console: bool,
 }
 
@@ -320,6 +369,14 @@ impl Output {
     /// Output after completion is ignored. If the output budget or writer
     /// queue is exhausted, dropped bytes are counted in the completion record.
     pub fn write(&self, stream: Stream, bytes: &[u8]) {
+        if let Some(output) = &self.0 {
+            output.write(stream, bytes);
+        }
+    }
+}
+
+impl ActiveOutput {
+    fn write(&self, stream: Stream, bytes: &[u8]) {
         let mut budget = self
             .budget
             .lock()
