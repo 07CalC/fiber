@@ -17,4 +17,6 @@ jobs:
       - name: Run workspace tests and generated project smoke test
         env:
           RUSTUP_TOOLCHAIN: stable
+          # The integration tests launch separate daemons that compile Wasm at startup.
+          RUST_TEST_THREADS: '2'
         run: make test

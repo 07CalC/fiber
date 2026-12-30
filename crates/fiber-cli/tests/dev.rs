@@ -1,5 +1,5 @@
 use std::{
-    fs,
+    fs, io,
     net::SocketAddr,
     path::{Path, PathBuf},
     process::{Output, Stdio},
@@ -20,6 +20,7 @@ const SUBMIT_REPORT: &str =
     include_str!("../../../examples/reports/workflows/submit-report/fiber.toml");
 const REPORT_WORKER: &str =
     include_str!("../../../examples/reports/workflows/report-worker/fiber.toml");
+const DEV_STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[tokio::test]
 async fn init_creates_a_self_contained_namespace_that_builds_and_runs() {
@@ -955,9 +956,9 @@ fn pending_namespace(directory: &Path, job_id: &str) -> String {
 }
 
 async fn dev_error(project: &Path) -> String {
-    let command = timeout(Duration::from_secs(10), dev_command(project).output())
+    let command = timeout(DEV_STARTUP_TIMEOUT, dev_command(project).output())
         .await
-        .unwrap()
+        .expect("timed out waiting for the invalid deployment to exit")
         .unwrap();
     assert!(!command.status.success());
     String::from_utf8(command.stderr).unwrap()
@@ -982,27 +983,39 @@ async fn start_command(command: Command) -> (Child, SocketAddr) {
 }
 
 async fn start_with_banner(mut command: Command) -> (Child, SocketAddr, String) {
+    let started = tokio::time::Instant::now();
     let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
     let mut lines = BufReader::new(child.stdout.as_mut().unwrap()).lines();
-    let banner = timeout(Duration::from_secs(15), async {
-        let mut banner = String::new();
+    let mut banner = String::new();
+    let result = timeout(DEV_STARTUP_TIMEOUT, async {
         let mut in_workflows = false;
-        loop {
-            let line = lines
-                .next_line()
-                .await
-                .unwrap()
-                .expect("fiber dev closed stdout during startup");
+        while let Some(line) = lines.next_line().await? {
             if in_workflows && line.trim().is_empty() {
-                break banner;
+                return Ok(());
             }
             in_workflows |= line.trim_start().starts_with("Workflow ");
             banner.push_str(&line);
             banner.push('\n');
         }
+        Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "fiber dev closed stdout during startup",
+        ))
     })
-    .await
-    .expect("timed out starting fiber dev");
+    .await;
+    if !matches!(result, Ok(Ok(()))) {
+        let status = child.try_wait();
+        let _ = child.start_kill();
+        let output = child.wait_with_output().await.unwrap();
+        panic!(
+            "fiber dev startup failed after {:?}: {result:?}\n\
+             Process status before cleanup: {status:?}\n\
+             Startup stdout: {banner}{}\nStartup stderr: {}",
+            started.elapsed(),
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+    }
     let address = banner
         .lines()
         .find_map(|line| line.trim_start().strip_prefix("Local: http://"))
