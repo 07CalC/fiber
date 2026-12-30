@@ -12,6 +12,7 @@ fiber-events = { path = "crates/fiber-events" }
 fiber-http = { path = "crates/fiber-http" }
 fiber-kv = { path = "crates/fiber-kv" }
 fiber-log = { path = "crates/fiber-log"}
+fiber-manifest = { path = "crates/fiber-manifest" }
 fiber-queue = { path = "crates/fiber-queue" }
 fiber-sdk = { path = "crates/fiber-sdk" }
 fiber-sqlite = { path = "crates/fiber-sqlite" }

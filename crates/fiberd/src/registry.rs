@@ -1,18 +1,23 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, Row};
 
 use crate::{
     MAX_QUEUE_CONCURRENCY,
     migrations::{
         SCHEMA_VERSION, SCHEMA_WITHOUT_LOG_POLICY, SCHEMA_WITHOUT_QUEUE_CONCURRENCY,
-        SCHEMA_WITHOUT_SQLITE_MIGRATIONS,
+        SCHEMA_WITHOUT_SQLITE_MIGRATIONS, SCHEMA_WITHOUT_WORKFLOW_SETTINGS,
     },
 };
+
+/// Maximum memory allowed per workflow guest linear memory, in bytes.
+pub const WORKFLOW_MEMORY_LIMIT_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const BACKGROUND_TIMEOUT_MS: u64 = 5_000;
+pub(crate) const QUEUE_TIMEOUT_MS: u64 = 120_000;
 
 /// A deployed namespace identified by a stable ID and a display name.
 pub struct Namespace {
@@ -20,15 +25,11 @@ pub struct Namespace {
     pub id: String,
     /// Human-readable namespace name.
     pub name: String,
+    /// Optional namespace description.
+    pub description: Option<String>,
     /// Whether every workflow in this namespace suppresses logging.
     pub disable_logs: bool,
     environment: Vec<(String, String)>,
-}
-
-impl Namespace {
-    pub(crate) fn environment(&self) -> &[(String, String)] {
-        &self.environment
-    }
 }
 
 /// The active deployment and permissions for a workflow.
@@ -38,6 +39,10 @@ pub struct Workflow {
     pub namespace_id: String,
     /// Workflow identity within its namespace.
     pub workflow_id: String,
+    /// Optional workflow display name.
+    pub name: Option<String>,
+    /// Optional workflow description.
+    pub description: Option<String>,
     /// Active revision recorded in the registry.
     pub revision: String,
     /// Host path to the compiled WebAssembly component.
@@ -58,6 +63,25 @@ pub struct Workflow {
     pub events_enabled: bool,
     /// Whether this workflow suppresses logging, including its namespace policy.
     pub disable_logs: bool,
+    /// Configured memory limit in bytes, before applying the daemon maximum.
+    pub memory_bytes: Option<usize>,
+    /// Configured invocation timeout in milliseconds, before applying the trigger maximum.
+    pub timeout_ms: Option<u64>,
+    environment: Vec<(String, String)>,
+}
+
+impl Workflow {
+    /// Environment supplied to the guest, including inherited namespace values.
+    pub fn environment(&self) -> &[(String, String)] {
+        &self.environment
+    }
+
+    /// The effective memory limit for each guest linear memory.
+    pub fn memory_limit(&self) -> usize {
+        self.memory_bytes
+            .unwrap_or(WORKFLOW_MEMORY_LIMIT_BYTES)
+            .min(WORKFLOW_MEMORY_LIMIT_BYTES)
+    }
 }
 
 /// The trigger selected by a deployed workflow.
@@ -71,6 +95,23 @@ pub enum WorkflowTrigger<'a> {
     Queue(&'a str),
     /// Namespace event name.
     Event(&'a str),
+}
+
+impl WorkflowTrigger<'_> {
+    /// Maximum and default invocation timeout for this trigger, in milliseconds.
+    pub fn max_timeout_ms(&self) -> u64 {
+        match self {
+            Self::Http(_) => fiber_http::REQUEST_TIMEOUT.as_millis() as u64,
+            Self::Cron(_) | Self::Event(_) => BACKGROUND_TIMEOUT_MS,
+            Self::Queue(_) => QUEUE_TIMEOUT_MS,
+        }
+    }
+
+    /// Clamp a configured timeout to this trigger's daemon limit.
+    pub fn timeout_ms(&self, configured: Option<u64>) -> u64 {
+        let maximum = self.max_timeout_ms();
+        configured.unwrap_or(maximum).min(maximum)
+    }
 }
 
 pub(crate) struct CronWorkflow {
@@ -95,7 +136,7 @@ pub struct ResolvedHttpWorkflow<'a> {
     pub workflow: &'a Workflow,
     /// Namespace that owns the workflow.
     pub namespace: &'a Namespace,
-    /// Environment entries supplied to the guest by its namespace.
+    /// Environment entries supplied to the guest, including workflow overrides.
     pub environment: &'a [(String, String)],
 }
 
@@ -211,7 +252,7 @@ impl Registry {
         Some(ResolvedHttpWorkflow {
             workflow,
             namespace,
-            environment: &namespace.environment,
+            environment: workflow.environment(),
         })
     }
 
@@ -240,7 +281,19 @@ impl Registry {
             "NULL"
         };
 
-        let namespaces = Self::read_namespaces(&snapshot, disable_logs_column)?;
+        let workflow_settings_supported = version > SCHEMA_WITHOUT_WORKFLOW_SETTINGS;
+        let workflow_columns = if workflow_settings_supported {
+            "name, description, memory_bytes, timeout_ms"
+        } else {
+            "NULL, NULL, NULL, NULL"
+        };
+        let namespaces =
+            Self::read_namespaces(&snapshot, disable_logs_column, workflow_settings_supported)?;
+        let mut workflow_environment = if workflow_settings_supported {
+            Self::read_workflow_environment(&snapshot)?
+        } else {
+            HashMap::new()
+        };
         let mut routes = HashMap::new();
         let mut cron = Vec::new();
         let mut queue = Vec::new();
@@ -250,7 +303,8 @@ impl Registry {
                 "SELECT route_path, namespace_id, workflow_id, revision, component_path,
                         working_directory, database_path, sqlite_enabled, kv_enabled,
                         cron_expression, queue_key, queue_enabled, event_name, events_enabled,
-                        {queue_concurrency_column}, {disable_logs_column}, {sqlite_migrations_column}
+                        {queue_concurrency_column}, {disable_logs_column}, {sqlite_migrations_column},
+                        {workflow_columns}
                  FROM workflows"
             ))?;
             let rows = statement.query_map([], |row| {
@@ -263,6 +317,8 @@ impl Registry {
                     Workflow {
                         namespace_id: row.get(1)?,
                         workflow_id: row.get(2)?,
+                        name: row.get(17)?,
+                        description: row.get(18)?,
                         revision: row.get(3)?,
                         component_path: row.get::<_, String>(4)?.into(),
                         working_directory: row.get::<_, String>(5)?.into(),
@@ -275,6 +331,9 @@ impl Registry {
                         queue_enabled: row.get(11)?,
                         events_enabled: row.get(13)?,
                         disable_logs: row.get(15)?,
+                        memory_bytes: read_limit(row, 19)?,
+                        timeout_ms: read_limit(row, 20)?,
+                        environment: Vec::new(),
                     },
                 ))
             })?;
@@ -287,6 +346,19 @@ impl Registry {
                     )
                 })?;
                 workflow.disable_logs |= namespace.disable_logs;
+                let overrides = workflow_environment
+                    .remove(&(workflow.namespace_id.clone(), workflow.workflow_id.clone()));
+                workflow.environment = match overrides {
+                    Some(overrides) => namespace
+                        .environment
+                        .iter()
+                        .cloned()
+                        .chain(overrides)
+                        .collect::<BTreeMap<_, _>>()
+                        .into_iter()
+                        .collect(),
+                    None => namespace.environment.clone(),
+                };
                 match (path, expression, key, event) {
                     (Some(path), None, None, None) => {
                         routes.insert(path, workflow);
@@ -321,6 +393,10 @@ impl Registry {
             }
         }
 
+        ensure!(
+            workflow_environment.is_empty(),
+            "Environment references an unknown workflow"
+        );
         snapshot.commit()?;
         Ok(Self {
             routes,
@@ -334,16 +410,23 @@ impl Registry {
     fn read_namespaces(
         snapshot: &Connection,
         disable_logs_column: &str,
+        workflow_settings_supported: bool,
     ) -> Result<HashMap<String, Namespace>> {
         let mut namespaces = HashMap::new();
+        let description = if workflow_settings_supported {
+            "description"
+        } else {
+            "NULL"
+        };
         let mut statement = snapshot.prepare(&format!(
-            "SELECT id, name, {disable_logs_column} FROM namespaces"
+            "SELECT id, name, {disable_logs_column}, {description} FROM namespaces"
         ))?;
         let rows = statement.query_map([], |row| {
             Ok(Namespace {
                 id: row.get(0)?,
                 name: row.get(1)?,
                 disable_logs: row.get(2)?,
+                description: row.get(3)?,
                 environment: Vec::new(),
             })
         })?;
@@ -369,4 +452,28 @@ impl Registry {
         }
         Ok(namespaces)
     }
+
+    fn read_workflow_environment(snapshot: &Connection) -> Result<WorkflowEnvironment> {
+        let mut environment = WorkflowEnvironment::new();
+        let mut statement = snapshot
+            .prepare("SELECT namespace_id, workflow_id, name, value FROM workflow_environment")?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            environment
+                .entry((row.get(0)?, row.get(1)?))
+                .or_default()
+                .push((row.get(2)?, row.get(3)?));
+        }
+        Ok(environment)
+    }
+}
+
+type WorkflowEnvironment = HashMap<(String, String), Vec<(String, String)>>;
+
+fn read_limit<T: TryFrom<i64>>(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<T>> {
+    row.get::<_, Option<i64>>(column)?
+        .map(|value| {
+            T::try_from(value).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(column, value))
+        })
+        .transpose()
 }

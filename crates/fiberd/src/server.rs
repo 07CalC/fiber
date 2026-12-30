@@ -9,7 +9,9 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
 use fiber_events::{Publisher, Store as EventStore};
-use fiber_http::{MAX_BODY_BYTES, RequestBody, RequestBodyError, RequestDeadline, buffer_request};
+use fiber_http::{
+    MAX_BODY_BYTES, REQUEST_TIMEOUT, RequestBody, RequestBodyError, RequestDeadline, buffer_request,
+};
 use fiber_kv::Store;
 use fiber_log::{Invocation, Logger, Trigger};
 use fiber_queue::Store as QueueStore;
@@ -352,6 +354,10 @@ impl Service {
             );
         };
         let mut config = self.execution_config(route.workflow, route.namespace);
+        config.wasi.limits.timeout = route
+            .workflow
+            .timeout_ms
+            .filter(|timeout| (*timeout as u128) < REQUEST_TIMEOUT.as_millis());
         config.wasi.stdio.output = Some(invocation.output());
         let run = HttpRun {
             invocation: Some(invocation),
@@ -365,6 +371,10 @@ impl Service {
             Ok(response) => {
                 run.finish(json!({"kind": "response", "http_status": response.status().as_u16()}));
                 response
+            }
+            Err(error) if error.timed_out() => {
+                run.finish(json!({"kind": "timed_out", "http_status": 504}));
+                response(StatusCode::GATEWAY_TIMEOUT, "Request timed out\n")
             }
             Err(error) => {
                 run.finish(logging::runtime_error(&error, Some(502)));
@@ -400,7 +410,7 @@ impl Service {
         namespace: &Namespace,
     ) -> WorkflowExecutionConfig {
         let wasi = ExecutionConfig {
-            envs: namespace.environment().to_vec(),
+            envs: workflow.environment().to_vec(),
             file_system: FileSystemConfig {
                 mounts: vec![Mount {
                     host_path: workflow.working_directory.clone(),
@@ -408,7 +418,7 @@ impl Service {
                     permission: MountPermission::ReadWrite,
                 }],
             },
-            ..ExecutionConfig::default().memory_limit(Some(64 * 1024 * 1024))
+            ..ExecutionConfig::default().memory_limit(Some(workflow.memory_limit()))
         };
         WorkflowExecutionConfig {
             wasi,

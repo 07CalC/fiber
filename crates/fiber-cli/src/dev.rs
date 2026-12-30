@@ -8,11 +8,10 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use fiber_log::Logger;
+use fiber_manifest::{LOCAL_NAMESPACE, Project, Trigger, WorkflowManifest};
 use fiberd::{Registry, Service};
 use rusqlite::{Connection, OpenFlags, Transaction, params};
 use tempfile::NamedTempFile;
-
-use crate::manifest::{LOCAL_NAMESPACE, Project, Trigger, WorkflowManifest};
 
 const STATE_DIRECTORY: &str = ".fiber";
 const SERVICE_DIRECTORY: &str = "service";
@@ -72,9 +71,13 @@ pub(crate) fn migrate(directory: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) async fn load(directory: PathBuf, verbose: bool) -> Result<(Service, Deployment)> {
+pub(crate) async fn load(
+    directory: PathBuf,
+    project: Project,
+    verbose: bool,
+) -> Result<(Service, Deployment)> {
     let database = master_database(&directory);
-    let (deployment, snapshot) = tokio::task::spawn_blocking(move || prepare(&directory))
+    let (deployment, snapshot) = tokio::task::spawn_blocking(move || prepare(&directory, project))
         .await
         .context("Dev project setup task failed")??;
     let registry = Registry::load(snapshot.path()).await?;
@@ -97,8 +100,7 @@ pub(crate) async fn load(directory: PathBuf, verbose: bool) -> Result<(Service, 
     Ok((service, deployment))
 }
 
-fn prepare(directory: &Path) -> Result<(Deployment, NamedTempFile)> {
-    let mut project = Project::load(directory)?;
+fn prepare(directory: &Path, mut project: Project) -> Result<(Deployment, NamedTempFile)> {
     for workflow in &mut project.workflows {
         workflow.resolve_component()?;
     }
@@ -160,15 +162,22 @@ fn write_deployment(database: &Path, project: &Project, workflows_dir: &Path) ->
 
     let transaction = connection.transaction()?;
     transaction.execute(
-        "INSERT INTO namespaces (id, name, disable_logs) VALUES (?1, ?2, ?3)",
+        "INSERT INTO namespaces (id, name, disable_logs, description) VALUES (?1, ?2, ?3, ?4)",
         params![
             project.namespace_id,
             project.namespace_name,
-            project.disable_logs
+            project.disable_logs,
+            project.description,
         ],
     )?;
+    for (name, entry) in project.namespace_environment(true) {
+        transaction.execute(
+            "INSERT INTO namespace_environment (namespace_id, name, value) VALUES (?1, ?2, ?3)",
+            params![project.namespace_id, name, entry.value],
+        )?;
+    }
     for workflow in &project.workflows {
-        write_workflow(&transaction, &project.namespace_id, workflows_dir, workflow)
+        write_workflow(&transaction, project, workflows_dir, workflow)
             .with_context(|| format!("Could not deploy '{}'", workflow.path.display()))?;
     }
     transaction.commit()?;
@@ -177,10 +186,11 @@ fn write_deployment(database: &Path, project: &Project, workflows_dir: &Path) ->
 
 fn write_workflow(
     transaction: &Transaction<'_>,
-    namespace: &str,
+    project: &Project,
     workflows_dir: &Path,
     manifest: &WorkflowManifest,
 ) -> Result<()> {
+    let namespace = &project.namespace_id;
     let workflow_dir = workflows_dir.join(&manifest.id);
     let files_dir = workflow_dir.join("files");
     ensure_directory(&workflow_dir)?;
@@ -203,17 +213,28 @@ fn write_workflow(
         .as_deref()
         .map(registry_path)
         .transpose()?;
+    let runtime = project.runtime_for(manifest);
+    let memory_bytes = manifest
+        .runtime
+        .memory_bytes
+        .or(project.runtime_defaults.memory_bytes)
+        .map(|_| runtime.memory.value as i64);
+    let timeout_ms = manifest
+        .runtime
+        .timeout_ms
+        .or(project.runtime_defaults.timeout_ms)
+        .map(|_| runtime.timeout.value as i64);
     transaction.execute(
         "INSERT INTO workflows (
              namespace_id, workflow_id, revision, route_path, cron_expression,
              queue_key, event_name, component_path, working_directory, database_path,
              sqlite_enabled, kv_enabled, queue_enabled, events_enabled, queue_concurrency,
-             disable_logs, sqlite_migrations_path
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+             disable_logs, sqlite_migrations_path, name, description, memory_bytes, timeout_ms
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
         params![
             namespace,
             manifest.id,
-            manifest.revision,
+            manifest.revision.as_deref().unwrap_or("dev"),
             route,
             cron,
             queue,
@@ -228,8 +249,18 @@ fn write_workflow(
             concurrency as i64,
             manifest.disable_logs,
             sqlite_migrations,
+            manifest.name,
+            manifest.description,
+            memory_bytes,
+            timeout_ms,
         ],
     )?;
+    for (name, entry) in manifest.workflow_environment(true) {
+        transaction.execute(
+            "INSERT INTO workflow_environment (namespace_id, workflow_id, name, value) VALUES (?1, ?2, ?3, ?4)",
+            params![namespace, manifest.id, name, entry.value],
+        )?;
+    }
     Ok(())
 }
 

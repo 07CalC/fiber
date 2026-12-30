@@ -492,16 +492,14 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "fiber-log",
+ "fiber-manifest",
  "fiber-queue",
  "fiber-sqlite",
  "fiberd",
- "http",
  "rusqlite",
- "serde",
  "tempdir",
  "tempfile",
  "tokio",
- "toml",
 ]
 
 [[package]]
@@ -565,6 +563,18 @@ dependencies = [
  "serde_json",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "fiber-manifest"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "fiber-cron",
+ "fiberd",
+ "http",
+ "serde",
+ "toml",
 ]
 
 [[package]]

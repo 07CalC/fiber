@@ -26,7 +26,8 @@ pub use hyper::body::Incoming as RequestBody;
 /// Maximum buffered HTTP body size in bytes (1 MiB).
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;
 const MAX_CONNECTIONS: usize = 64;
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+/// Hard deadline for handling an HTTP request, including buffering its body.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Available to handlers in request extensions. The transport sets it before
 /// dropping a handler whose request exceeded its deadline.

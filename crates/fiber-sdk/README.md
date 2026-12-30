@@ -43,13 +43,12 @@ http::serve!(Hello);
 In `fiber.toml`:
 
 ```toml
+kind = "workflow"
 schema_version = 1
 id = "hello"
-revision = "dev"
 component = "target/wasm32-wasip2/release/my_workflow.wasm"
 
-[trigger]
-type = "http"
+[trigger.http]
 path = "/hello"
 ```
 
@@ -100,5 +99,5 @@ streams and response resources, or convert an `IncomingRequest` using
 
 Export the handler for your manifest's trigger. For instance, an HTTP workflow
 that calls `queue::enqueue` uses `http::serve!`; a queue worker uses
-`queue::export!`. Set the relevant [permissions](../fiber-cli/README.md#workflow-manifest)
+`queue::export!`. Declare the relevant [resources](../fiber-cli/README.md#workflow-manifest)
 in `fiber.toml` when calling host functions.

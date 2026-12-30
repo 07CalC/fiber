@@ -106,6 +106,187 @@ async fn init_in_the_current_directory_keeps_existing_files_and_refuses_collisio
 }
 
 #[tokio::test]
+async fn expanded_manifests_resolve_settings_and_enforce_runtime_limits() {
+    let project = TempDir::new("fiber_manifest_settings").unwrap();
+    let root = project.path();
+    let echo = root.join("workflows/echo");
+    let slow = root.join("workflows/slow");
+    let unused = root.join("workflows/unused");
+    for directory in [&echo, &slow, &unused] {
+        fs::create_dir_all(directory).unwrap();
+    }
+    fs::write(
+        root.join("fiber.toml"),
+        r#"
+kind = "namespace"
+schema_version = 1
+id = "reports"
+name = "Reports"
+description = "Process reports"
+workflows = ["workflows/echo", "workflows/slow"]
+
+[defaults.runtime]
+memory = "48 MiB"
+timeout = "2s"
+
+[env]
+LABEL = "production"
+SHARED = "shared"
+
+[dev]
+listen = "127.0.0.2:0"
+
+[dev.env]
+LABEL = "local"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        echo.join("fiber.toml"),
+        r#"
+kind = "workflow"
+schema_version = 1
+id = "echo"
+name = "Report echo"
+component = "echo.wasm"
+
+[trigger.http]
+path = "/echo"
+
+[resources]
+queue = true
+events = true
+
+[env]
+LABEL = "workflow"
+
+[dev.env]
+LABEL = "workflow-local"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        slow.join("fiber.toml"),
+        r#"
+kind = "workflow"
+schema_version = 1
+id = "slow"
+component = "slow.wasm"
+
+[trigger.http]
+path = "/timeout"
+
+[runtime]
+timeout = "100ms"
+memory = "128 MiB"
+
+[logging]
+enabled = false
+"#,
+    )
+    .unwrap();
+    fs::write(unused.join("fiber.toml"), "a deliberately invalid manifest").unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_fiber"))
+        .current_dir(root)
+        .arg("check")
+        .output()
+        .await
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let check = String::from_utf8(output.stdout).unwrap();
+    for expected in [
+        "Dev listen: 127.0.0.2:0",
+        "Resources: queue, events",
+        "Memory: 50331648 B (namespace default)",
+        "Timeout: 100 ms (workflow)",
+        "Memory: 67108864 B (workflow, capped by daemon)",
+        "\"LABEL\" = \"workflow-local\" (workflow [dev.env])",
+        "\"LABEL\" = \"local\" (namespace [dev.env])",
+        "Logging: disabled (workflow)",
+    ] {
+        assert!(check.contains(expected), "{expected} missing from {check}");
+    }
+    assert!(!root.join(".fiber").exists());
+
+    fs::copy(
+        guest_component("../http_workflow.wasm"),
+        echo.join("echo.wasm"),
+    )
+    .unwrap();
+    fs::copy(guest_component("http_logging.wasm"), slow.join("slow.wasm")).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_fiber"));
+    command.current_dir(root).arg("dev").kill_on_drop(true);
+    let (mut service, address) = start_command(command).await;
+    assert_eq!(address.ip().to_string(), "127.0.0.2");
+    fs::write(
+        root.join(".fiber/namespaces/reports/workflows/echo/files/message.txt"),
+        "Mounted",
+    )
+    .unwrap();
+    assert_eq!(
+        request(address, "GET", "/echo", "").await,
+        (200, "workflow-local: Mounted\nMethod::Get /echo\n".into()),
+    );
+    assert_eq!(
+        timeout(
+            Duration::from_secs(3),
+            request(address, "GET", "/timeout", "")
+        )
+        .await
+        .expect("configured workflow timeout should precede the HTTP deadline"),
+        (504, "Request timed out\n".into()),
+    );
+    let inspect = inspect_stdout(root, &[]).await;
+    assert!(inspect.contains("Name: Report echo"), "{inspect}");
+    assert!(
+        inspect.contains("Runtime: 50331648 B, 2000 ms"),
+        "{inspect}"
+    );
+    service.kill().await.unwrap();
+
+    let (_service, address) = start(root).await;
+    assert!(address.ip().is_loopback());
+    assert_eq!(address.ip().to_string(), "127.0.0.1");
+}
+
+#[tokio::test]
+async fn check_reports_invalid_expanded_fields_at_the_manifest() {
+    let project = TempDir::new("fiber_manifest_errors").unwrap();
+    let path = project.path().join("fiber.toml");
+    let manifest = "kind = 'workflow'\nschema_version = 1\nid = 'test'\ncomponent = 'test.wasm'\n[trigger.http]\npath = '/test'\n";
+    for (contents, expected) in [
+        (
+            format!("{manifest}\n[runtime]\nmemory = 'large'\n"),
+            "memory must be a positive size",
+        ),
+        (
+            format!("{manifest}\n[trigger.queue]\nkey = 'reports'\n"),
+            "trigger",
+        ),
+        (
+            manifest.replace("schema_version = 1", "schema_version = 2"),
+            "expected 1",
+        ),
+    ] {
+        fs::write(&path, contents).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_fiber"))
+            .current_dir(project.path())
+            .arg("check")
+            .output()
+            .await
+            .unwrap();
+        assert!(!output.status.success());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            error.contains("fiber.toml") && error.contains(expected),
+            "{error}"
+        );
+    }
+    assert!(!project.path().join(".fiber").exists());
+}
+
+#[tokio::test]
 async fn dev_serves_the_project_and_keeps_state_when_the_manifest_changes() {
     let project = TempDir::new("fiber_dev").unwrap();
     let dir = project.path();
@@ -232,10 +413,10 @@ async fn migrate_uses_namespace_paths_without_starting_a_deployment() {
     let project = TempDir::new("fiber_dev_namespace_migrations").unwrap();
     let root = project.path();
     let (_, worker) = reports_project(root);
-    let manifest = fs::read_to_string(worker.join("fiber.toml")).unwrap();
     fs::write(
         worker.join("fiber.toml"),
-        format!("{manifest}\n[permissions]\nsqlite = true\n[sqlite]\nmigrations = 'migrations'\n"),
+        "kind = 'workflow'\nschema_version = 1\nid = 'report-worker'\ncomponent = 'queue_workflow.wasm'\n\
+         [trigger.queue]\nkey = 'reports'\n[resources.sqlite]\nmigrations = 'migrations'\n",
     )
     .unwrap();
     let migrations = worker.join("migrations");

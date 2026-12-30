@@ -10,15 +10,13 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 fiber-log.workspace = true
+fiber-manifest.workspace = true
 fiber-queue.workspace = true
 fiber-sqlite.workspace = true
 fiberd = { path = "../fiberd" }
-http.workspace = true
 rusqlite.workspace = true
-serde = { version = "1", features = ["derive"] }
 tempfile = "3"
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal"] }
-toml = "1"
 
 [dev-dependencies]
 tempdir.workspace = true

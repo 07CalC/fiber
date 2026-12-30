@@ -221,7 +221,13 @@ async fn queue_concurrency_defaults_to_one_before_and_after_migration() {
     let connection = seed(&database_path);
     connection
         .execute_batch(
-            "ALTER TABLE workflows DROP COLUMN sqlite_migrations_path;
+            "DROP TABLE workflow_environment;
+             ALTER TABLE namespaces DROP COLUMN description;
+             ALTER TABLE workflows DROP COLUMN name;
+             ALTER TABLE workflows DROP COLUMN description;
+             ALTER TABLE workflows DROP COLUMN memory_bytes;
+             ALTER TABLE workflows DROP COLUMN timeout_ms;
+             ALTER TABLE workflows DROP COLUMN sqlite_migrations_path;
              ALTER TABLE namespaces DROP COLUMN disable_logs;
              ALTER TABLE workflows DROP COLUMN disable_logs;
              ALTER TABLE workflows DROP COLUMN queue_concurrency;

@@ -1,11 +1,11 @@
+kind = "workflow"
 schema_version = 1
 id = "submit-report"
-revision = "dev"
+name = "Submit a report"
 component = "../../target/wasm32-wasip2/release/submit_report.wasm"
 
-[trigger]
-type = "http"
+[trigger.http]
 path = "/reports"
 
-[permissions]
+[resources]
 queue = true

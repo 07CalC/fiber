@@ -12,6 +12,7 @@ From this directory, with `fiber` and a current Rust toolchain on your `PATH`:
 
 ```sh
 rustup target add wasm32-wasip2
+fiber check
 cargo build --release
 fiber dev
 ```
@@ -30,12 +31,12 @@ Use `fiber inspect` to see deployed workflows and the workers' output directorie
 ## Make it your own
 
 The root `fiber.toml` declares the namespace. Each folder under `workflows/`
-has a `fiber.toml` for its trigger and permissions, and a `src/lib.rs` for its
+has a `fiber.toml` for its trigger and resources, and a `src/lib.rs` for its
 handler. Edit the Rust code, rebuild, and restart `fiber dev` to test changes.
 The bundled `vendor/` directory supplies the SDK, so your handlers can import
 `fiber_sdk` with no WIT setup.
 
-To add a workflow, make a new folder under `workflows/` and add it to the
-workspace members in `Cargo.toml`. Run `fiber dev` from an individual workflow
+To add a workflow, create its folder under `workflows/` and add the path to
+`fiber.toml` and the workspace members in `Cargo.toml`. Run `fiber dev` from an individual workflow
 directory to test just that workflow. Files and durable job state stay under
 the `.fiber/` directory where you start the service.

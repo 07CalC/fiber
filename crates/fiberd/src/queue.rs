@@ -14,7 +14,7 @@ use tokio::{
     task::{JoinError, JoinSet},
 };
 
-use crate::{Registry, Workflow, logging};
+use crate::{Registry, Workflow, WorkflowTrigger, logging};
 
 const LEASE: Duration = Duration::from_secs(30);
 const IDLE_DELAY: Duration = Duration::from_millis(100);
@@ -84,7 +84,8 @@ impl QueueConsumer {
         mut shutdown: watch::Receiver<()>,
     ) {
         // A long-lived handler can extend the 30-second lease as it works.
-        config.wasi.limits.timeout = Some(120_000);
+        config.wasi.limits.timeout =
+            Some(WorkflowTrigger::Queue(&self.key).timeout_ms(self.workflow.timeout_ms));
         let mut workers = JoinSet::new();
         tokio::select! {
             biased;

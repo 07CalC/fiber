@@ -2,7 +2,8 @@
 
 `fiber dev` reads `./fiber.toml` and starts the `fiberd` service in the same
 process, running either a standalone workflow or a whole namespace. It never
-looks in parent directories. It listens on `127.0.0.1:3000` by default; override the address with
+looks in parent directories. The listen address defaults to `127.0.0.1:3000`.
+Set `[dev].listen` in the entry manifest or override it with
 `--listen 127.0.0.1:8080`. Press Ctrl-C to stop it.
 
 The startup banner shows the bound URL, namespace, and each workflow's
@@ -28,11 +29,10 @@ goes to stdout; the combined log stream goes to stderr. Run `fiber dev --verbose
 also see full invocation records, including invocation IDs and runtime errors.
 See [`fiber-log`](../fiber-log/README.md) for production log locations and output limits.
 
-Set `disable_logs = true` at the top level of a workflow's `fiber.toml`, before
-any tables, to discard its invocation logs, HTTP access lines, and guest stdout
-and stderr in both `fiber dev` and `fiberd`. The default is `false`. Set the
-same option in a namespace manifest to silence all workflows in that namespace.
-The setting applies with `--verbose` and takes effect on the next deployment.
+Set `enabled = false` under `[logging]` in a workflow manifest to discard its
+invocation logs, HTTP access lines, and guest stdout and stderr. The same
+setting in a namespace manifest silences every workflow in that namespace.
+Logging defaults to enabled. The setting applies even with `--verbose`.
 
 ## Start a project
 
@@ -42,6 +42,7 @@ With `fiber` and Rust installed:
 fiber init my-reports
 cd my-reports
 rustup target add wasm32-wasip2
+fiber check
 cargo build --release
 fiber dev
 ```
@@ -87,52 +88,67 @@ Restart `fiber dev` in the same directory and the message is still there.
 
 To write your own Rust workflow, start with the [Rust SDK quickstart](../fiber-sdk/README.md#write-a-workflow).
 
-The [example manifest](../../examples/http/fiber.toml) declares one workflow
-and runs by itself when `fiber dev` starts in its directory.
-Set `schema_version = 1`, `id`, `revision`, and `component`. IDs can contain
-lowercase ASCII letters, digits, hyphens, and underscores. Build the component
-separately and reference its path relative to `fiber.toml`. Restart `fiber dev`
-to pick up a rebuilt component or a manifest change.
-
-Select one `[trigger]`:
-
-| `type` | Required field |
-| --- | --- |
-| `http` | `path`, such as `/message` |
-| `cron` | `expression`, such as `*/5 * * * * *` |
-| `queue` | `key`, the exact delivery key |
-| `event` | `name`, the exact event name |
-
-Queue triggers can opt into concurrent jobs for the same delivery key:
+A workflow manifest can run on its own or belong to a namespace.
 
 ```toml
-[trigger]
-type = "queue"
-key = "reports"
-concurrency = 2
+kind = "workflow"
+schema_version = 1
+id = "submit-report"
+name = "Submit a report"
+description = "Accepts requests and queues them for processing."
+component = "submit_report.wasm"
+
+[trigger.http]
+path = "/reports"
+
+[resources]
+queue = true
+
+[env]
+SERVICE_ROLE = "intake"
+
+[runtime]
+timeout = "3s"
+memory = "32 MiB"
 ```
 
-`concurrency` defaults to `1` and accepts `1` through `16`. The daemon runs at
-most 16 queue jobs at once across all subscriptions. Jobs are claimed in order
-of availability, but concurrent jobs may finish out of order. Each job still
-requires an explicit acknowledgement. A lease lasts 30 seconds from claim or
-renewal; if it expires, another worker can claim the job even if the previous
-attempt is still running. The startup banner and `fiber inspect` show the
-configured subscription limit.
+Keep `id` stable across deployments to keep the workflow's files and database.
+IDs can contain lowercase ASCII letters, digits, hyphens, and underscores.
+`name` and `description` give it human-readable labels. Component and migration
+paths are relative to the workflow manifest. `fiber dev` labels deployments
+`dev` by default. The production control plane supplies the deployment revision.
 
-Optional `[permissions]` flags are `sqlite`, `kv`, `queue` (enqueue), and
-`events` (publish). They default to `false`.
+Select exactly one trigger.
+
+| Table | Field |
+| --- | --- |
+| `[trigger.http]` | `path`, such as `/reports` |
+| `[trigger.cron]` | `expression`, such as `*/5 * * * * *` |
+| `[trigger.queue]` | `key`, the exact delivery key |
+| `[trigger.event]` | `name`, the exact event name |
+
+Queue subscriptions accept an optional `concurrency` from 1 to 16, defaulting
+to 1. The daemon runs at most 16 queue jobs at once across all subscriptions.
+Concurrent jobs may finish out of order. Each job requires an explicit
+acknowledgement. A lease lasts 30 seconds from claim or renewal, and an expired
+lease makes the job available for another attempt.
+
+The optional `[resources]` flags are `kv`, `queue`, and `events`. Set
+`queue = true` to use the namespace queue, or `events = true` to publish
+namespace events. A workflow's trigger supplies its subscription and any
+delivery handle. Include `[resources.sqlite]` to access the workflow database.
+
+`[runtime]` accepts `memory` in B, KiB, MiB, or GiB and `timeout` in ms, s, or
+m, using positive whole numbers. A workflow setting overrides its namespace
+default. The daemon caps memory at 64 MiB per guest linear memory and caps
+timeouts at 5 seconds for HTTP, cron, and events, and 120 seconds for queues.
 
 ### SQLite migrations
 
-For a SQLite-enabled workflow, add a directory of host-applied migrations to
-its `fiber.toml`:
+Set the SQL directory under the workflow's SQLite resource.
 
 ```toml
-[permissions]
-sqlite = true
-
-[sqlite]
+[resources.sqlite]
 migrations = "migrations"
 ```
 
@@ -163,26 +179,55 @@ for applying the same migrations during deployment.
 
 ## Run a namespace
 
-Use a [namespace manifest](../../examples/reports/fiber.toml) to run several
-workflows on one `fiberd` listener:
+A namespace manifest groups workflows under one listener and sets shared
+configuration.
 
 ```toml
 kind = "namespace"
 schema_version = 1
 id = "reports"
 name = "Reports"
-workflows = "workflows"
+description = "Collects and processes scheduled reports."
+workflows = ["workflows/submit-report", "workflows/report-worker"]
+
+[env]
+REGION = "primary"
+
+[defaults.runtime]
+memory = "64 MiB"
+
+[logging]
+enabled = true
+
+[dev]
+listen = "127.0.0.1:3000"
+
+[dev.env]
+REGION = "local"
 ```
 
-The `workflows` path is relative to the namespace manifest and must be inside
-the namespace directory. `fiber dev` loads any `fiber.toml` in its immediate
-subdirectories. Each one is an ordinary workflow manifest and resolves its
-component path relative to its own directory. Run `fiber dev` in a workflow
-directory to run just that workflow in a standalone `dev` namespace.
+Paths in `workflows` are relative to the namespace manifest and stay inside
+the namespace directory. Omit the list to discover immediate subdirectories
+of `workflows/` that contain a manifest. Workflow IDs, HTTP paths, and queue keys
+must be unique within the namespace. Multiple workflows can subscribe to the
+same event.
 
-Workflow IDs, HTTP paths, and queue keys must be unique within this project.
-Multiple workflows can subscribe to the same event. The service starts only
-after the full set of workflows has been validated.
+Environment entries are plain strings. For local development, Fiber applies
+the namespace's `[env]` and then its `[dev.env]`, followed by the workflow's
+`[env]` and then its `[dev.env]`. Production deployment uses the plain
+`[env]` tables. Use `[dev].listen` on the manifest passed to `fiber dev`.
+Run from a workflow directory to start that workflow on its own in the local
+`dev` namespace.
+
+Existing version 1 manifests still work with a discovery directory string,
+`[trigger].type`, `[permissions]`, top-level `disable_logs`, and the previous
+`[sqlite]` table. The expanded syntax also uses `schema_version = 1`.
+
+### Check the configuration
+
+Run `fiber check` before building or running a project. It validates its
+manifests and prints resolved local settings, including where environment
+values and limits came from.
 
 ### Try the reports namespace
 

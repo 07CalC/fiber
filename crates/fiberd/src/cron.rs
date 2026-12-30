@@ -10,7 +10,7 @@ use fiber_runtime::{CronComponent, CronContext, WorkflowExecutionConfig, Workflo
 use serde_json::json;
 use tokio::sync::Semaphore;
 
-use crate::{Registry, Workflow, logging};
+use crate::{Registry, Workflow, WorkflowTrigger, logging};
 
 pub(crate) struct CronJob {
     pub(crate) workflow: Workflow,
@@ -65,7 +65,8 @@ impl CronJob {
         capacity: &Semaphore,
         logger: &Logger,
     ) {
-        config.wasi.limits.timeout = Some(5_000);
+        config.wasi.limits.timeout =
+            Some(WorkflowTrigger::Cron(&self.expression).timeout_ms(self.workflow.timeout_ms));
         let result = self
             .schedule
             .run(|scheduled_at| {

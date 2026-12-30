@@ -45,6 +45,11 @@ impl RuntimeError {
     pub fn stage(&self) -> RuntimeErrorStage {
         self.stage
     }
+
+    /// Whether the invocation exceeded its configured asynchronous deadline.
+    pub fn timed_out(&self) -> bool {
+        self.source.is::<tokio::time::error::Elapsed>()
+    }
 }
 
 impl fmt::Display for RuntimeError {

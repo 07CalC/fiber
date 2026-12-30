@@ -18,6 +18,7 @@ cargo install --locked --path crates/fiber-cli
 cd ..
 fiber init my-reports
 cd my-reports
+fiber check
 cargo build --release
 fiber dev
 ```

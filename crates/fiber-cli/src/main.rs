@@ -1,19 +1,21 @@
 //! Create and run local Fiber workflow projects.
 
-use std::{env, net::SocketAddr, path::Path};
+use std::{env, path::Path};
 
 use anyhow::{Context, Result, bail};
+use fiber_manifest::Project;
 use tokio::net::TcpListener;
 
+mod check;
 mod dev;
 mod init;
 mod inspect;
-mod manifest;
 
 const USAGE: &str = "Usage: fiber <command>\n\
                      \n\
                      fiber init [directory]  Create a Rust workflow namespace.\n\
                      fiber dev [options]     Run a local workflow or namespace.\n\
+                     fiber check            Validate manifests and show effective local settings.\n\
                      fiber migrate           Apply local workflow SQLite migrations.\n\
                      fiber inspect [job ID]  Inspect deployed workflows or a local queue job.";
 
@@ -26,12 +28,16 @@ const DEV_USAGE: &str = "Usage: fiber dev [--listen <address>] [--verbose]\n\
                      \n\
                      Run the workflow or namespace declared in ./fiber.toml.\n\
                      \n\
-                     --listen <address>  Listen address (default: 127.0.0.1:3000).\n\
+                     --listen <address>  Override the manifest's local listen address.\n\
                      --verbose           Show full invocation details.";
 
 const MIGRATE_USAGE: &str = "Usage: fiber migrate\n\
                          \n\
                          Apply pending SQLite migrations for the workflows in ./fiber.toml.";
+
+const CHECK_USAGE: &str = "Usage: fiber check\n\
+                         \n\
+                         Validate ./fiber.toml and show effective local settings.";
 
 const INSPECT_USAGE: &str = "Usage: fiber inspect [job <id>]\n\
                          \n\
@@ -50,11 +56,14 @@ async fn main() -> Result<()> {
         [] | ["--help" | "-h"] => println!("{USAGE}"),
         ["init", "--help" | "-h"] => println!("{INIT_USAGE}"),
         ["dev", "--help" | "-h"] => println!("{DEV_USAGE}"),
+        ["check", "--help" | "-h"] => println!("{CHECK_USAGE}"),
         ["migrate", "--help" | "-h"] => println!("{MIGRATE_USAGE}"),
         ["init"] => init::run(Path::new("."))?,
         ["init", directory] if !directory.starts_with('-') => init::run(Path::new(directory))?,
         ["init", ..] => bail!("{INIT_USAGE}"),
         ["dev", options @ ..] => run_dev(options).await?,
+        ["check"] => check::run()?,
+        ["check", ..] => bail!("{CHECK_USAGE}"),
         ["migrate"] => {
             let project =
                 env::current_dir().context("Could not determine the project directory")?;
@@ -96,12 +105,13 @@ async fn run_dev(mut options: &[&str]) -> Result<()> {
             _ => bail!("{DEV_USAGE}"),
         }
     }
-    let address = address.unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 3000)));
-    let project = env::current_dir().context("Could not determine the project directory")?;
+    let directory = env::current_dir().context("Could not determine the project directory")?;
+    let project = Project::load(&directory)?;
+    let address = project.dev_address(address);
     let listener = TcpListener::bind(address)
         .await
         .with_context(|| format!("Could not listen on {address}"))?;
-    let (service, deployment) = dev::load(project, verbose).await?;
+    let (service, deployment) = dev::load(directory, project, verbose).await?;
 
     deployment
         .print_banner(listener.local_addr()?)

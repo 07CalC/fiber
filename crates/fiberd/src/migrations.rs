@@ -16,12 +16,14 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0008_queue_concurrency.sql"),
     include_str!("../migrations/0009_disable_logs.sql"),
     include_str!("../migrations/0010_workflow_sqlite_migrations.sql"),
+    include_str!("../migrations/0011_workflow_settings.sql"),
 ];
 
 pub(crate) const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 pub(crate) const SCHEMA_WITHOUT_QUEUE_CONCURRENCY: i64 = 7;
 pub(crate) const SCHEMA_WITHOUT_LOG_POLICY: i64 = 8;
 pub(crate) const SCHEMA_WITHOUT_SQLITE_MIGRATIONS: i64 = 9;
+pub(crate) const SCHEMA_WITHOUT_WORKFLOW_SETTINGS: i64 = 10;
 
 /// Apply missing master schema migrations on a writable connection.
 ///

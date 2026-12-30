@@ -736,21 +736,10 @@ fn invocation_logs(logs: &Path) -> Vec<Vec<Value>> {
 fn seed_deployments(master: &Path, component: &str) -> Connection {
     let root = master.parent().unwrap();
     let connection = Connection::open(master).unwrap();
-    for sql in [
-        include_str!("../migrations/0001_http_registry.sql"),
-        include_str!("../migrations/0002_namespace_names.sql"),
-        include_str!("../migrations/0003_workflow_sqlite.sql"),
-        include_str!("../migrations/0004_workflow_kv.sql"),
-        include_str!("../migrations/0005_cron_workflows.sql"),
-        include_str!("../migrations/0006_queue_workflows.sql"),
-        include_str!("../migrations/0007_event_workflows.sql"),
-        include_str!("../migrations/0008_queue_concurrency.sql"),
-        include_str!("../migrations/0009_disable_logs.sql"),
-        include_str!("../migrations/0010_workflow_sqlite_migrations.sql"),
-        include_str!("fixtures/deployed_http.sql"),
-    ] {
-        connection.execute_batch(sql).unwrap();
-    }
+    fiberd::migrate_master_database(&connection).unwrap();
+    connection
+        .execute_batch(include_str!("fixtures/deployed_http.sql"))
+        .unwrap();
     let guest = guest_path(component);
     assert!(
         guest.is_file(),

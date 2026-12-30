@@ -6,7 +6,7 @@ use std::{
 };
 
 use super::Deployment;
-use crate::manifest::{Project, Trigger};
+use fiber_manifest::{Project, Trigger};
 
 impl Deployment {
     pub(crate) fn print_banner(&self, address: SocketAddr) -> io::Result<()> {

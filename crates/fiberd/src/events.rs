@@ -11,7 +11,7 @@ use fiber_runtime::{EventComponent, WorkflowExecutionConfig, WorkflowRuntime};
 use serde_json::json;
 use tokio::sync::{Semaphore, oneshot};
 
-use crate::{Registry, Workflow, logging};
+use crate::{Registry, Workflow, logging, registry::BACKGROUND_TIMEOUT_MS};
 
 const IDLE_DELAY: Duration = Duration::from_millis(100);
 const ERROR_DELAY: Duration = Duration::from_secs(1);
@@ -95,7 +95,12 @@ impl EventSubscriber {
         capacity: &Semaphore,
         logger: &Logger,
     ) {
-        config.wasi.limits.timeout = Some(5_000);
+        config.wasi.limits.timeout = Some(
+            self.workflow
+                .timeout_ms
+                .unwrap_or(BACKGROUND_TIMEOUT_MS)
+                .min(BACKGROUND_TIMEOUT_MS),
+        );
         loop {
             let Ok(permit) = capacity.acquire().await else {
                 return;

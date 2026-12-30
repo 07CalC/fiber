@@ -1,0 +1,12 @@
+[package]
+name = "fiber-manifest"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow.workspace = true
+fiber-cron.workspace = true
+fiberd = { path = "../fiberd" }
+http.workspace = true
+serde = { version = "1", features = ["derive"] }
+toml = "1"

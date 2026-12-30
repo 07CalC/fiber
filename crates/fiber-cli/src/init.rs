@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 
-use crate::manifest::LOCAL_NAMESPACE;
+use fiber_manifest::LOCAL_NAMESPACE;
 
 const PROJECT_FILES: &[(&str, &str)] = &[
     ("Cargo.toml", include_str!("../templates/init/Cargo.toml")),
@@ -86,7 +86,7 @@ pub(crate) fn run(directory: &Path) -> Result<()> {
     let root = std::path::absolute(directory)?;
     let id = namespace_id(&root);
     let manifest = format!(
-        "kind = \"namespace\"\nschema_version = 1\nid = \"{id}\"\nworkflows = \"workflows\"\n"
+        "kind = \"namespace\"\nschema_version = 1\nid = \"{id}\"\nworkflows = [\"workflows/submit-report\", \"workflows/report-worker\"]\n"
     );
     let workflow_root = if id == LOCAL_NAMESPACE {
         ".fiber/workflows".to_owned()

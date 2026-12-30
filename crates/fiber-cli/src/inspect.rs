@@ -7,7 +7,9 @@ use anyhow::{Context, Result, ensure};
 use fiber_queue::{JobState, inspect_job};
 use fiberd::{Registry, Workflow, WorkflowTrigger};
 
-use crate::{dev::master_database, manifest::Permissions};
+use fiber_manifest::Permissions;
+
+use crate::dev::master_database;
 
 pub(crate) async fn run(job_id: Option<&str>) -> Result<()> {
     let project = env::current_dir().context("Could not determine the project directory")?;
@@ -58,6 +60,12 @@ pub(crate) async fn run(job_id: Option<&str>) -> Result<()> {
         let mut output = io::stdout().lock();
         writeln!(output, "Job: {id}")?;
         writeln!(output, "Namespace: {namespace}")?;
+        if let Some(description) = registry
+            .namespace(namespace)
+            .and_then(|namespace| namespace.description.as_deref())
+        {
+            writeln!(output, "Description: {}", description.escape_debug())?;
+        }
         writeln!(output, "Delivery key: {:?}", job.key)?;
         writeln!(output, "Attempts: {}", job.attempt)?;
         match job.state {
@@ -118,6 +126,20 @@ fn write_workflow(
         && let Some(concurrency) = registry.queue_concurrency(&workflow.namespace_id, key)
     {
         writeln!(output, "    Concurrency: {concurrency}")?;
+    }
+    if let Some(name) = &workflow.name {
+        writeln!(output, "    Name: {}", name.escape_debug())?;
+    }
+    if let Some(description) = &workflow.description {
+        writeln!(output, "    Description: {}", description.escape_debug())?;
+    }
+    if workflow.memory_bytes.is_some() || workflow.timeout_ms.is_some() {
+        writeln!(
+            output,
+            "    Runtime: {} B, {} ms",
+            workflow.memory_limit(),
+            trigger.timeout_ms(workflow.timeout_ms)
+        )?;
     }
     writeln!(
         output,

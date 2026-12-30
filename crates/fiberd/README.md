@@ -24,18 +24,28 @@ adds the per-subscription queue concurrency limit, defaulting to one.
 [`0009_disable_logs.sql`](migrations/0009_disable_logs.sql) adds an opt-out
 for logging at the namespace and workflow levels.
 [`0010_workflow_sqlite_migrations.sql`](migrations/0010_workflow_sqlite_migrations.sql)
-adds a directory reference for deployment-time workflow SQL. Display names can change,
+adds a directory reference for deployment-time workflow SQL.
+[`0011_workflow_settings.sql`](migrations/0011_workflow_settings.sql) adds
+descriptions, workflow display names, environment overrides, and runtime limits.
+Display names can change,
 and routes and resource scope use the stable ID. Each deployment
 records its revision and provisioned component, working directory, and
 database paths. Store absolute paths in
 deployment records. The registry loader neither provisions nor opens those
 resources; the daemon loads the component and opens the guest mount when needed.
-Secret values must not be stored in `namespace_environment`; secret resolution
-is not part of the HTTP prototype.
+Use `namespace_environment` and `workflow_environment` for plain configuration.
+The daemon applies workflow entries over namespace entries before invoking a guest.
 
 Apply any missing migrations in order before updating an existing master
 database. The registry loader reads version 7 and version 8 snapshots with
 logging enabled. Version 7 also uses the default queue concurrency of one.
+Registry versions 7 through 10 use daemon defaults for the new workflow settings.
+
+A deployment tool can use `fiber_manifest::Project::load` to read the same
+`schema_version = 1` format as `fiber dev`. Resolve the artifact and runtime
+settings, validate resource requests against deployment policy, and publish
+effective grants and plain environment entries to the registry. The daemon
+loads the deployed settings at startup.
 
 For local development, [`fiber dev`](../fiber-cli/README.md) prepares a local
 deployment registry and starts the service.
@@ -106,6 +116,7 @@ sqlite3 -bail "$db" < crates/fiberd/migrations/0007_event_workflows.sql
 sqlite3 -bail "$db" < crates/fiberd/migrations/0008_queue_concurrency.sql
 sqlite3 -bail "$db" < crates/fiberd/migrations/0009_disable_logs.sql
 sqlite3 -bail "$db" < crates/fiberd/migrations/0010_workflow_sqlite_migrations.sql
+sqlite3 -bail "$db" < crates/fiberd/migrations/0011_workflow_settings.sql
 sqlite3 -bail "$db" < crates/fiberd/tests/fixtures/deployed_http.sql
 sqlite3 -bail "$db" <<SQL
 UPDATE workflows

@@ -14,7 +14,10 @@ pub use queue::MAX_QUEUE_CONCURRENCY;
 pub use registry::Registry as HttpRegistry;
 /// Compatibility name for [`Workflow`].
 pub use registry::Workflow as HttpWorkflow;
-pub use registry::{Namespace, Registry, ResolvedHttpWorkflow, Workflow, WorkflowTrigger};
+pub use registry::{
+    Namespace, Registry, ResolvedHttpWorkflow, WORKFLOW_MEMORY_LIMIT_BYTES, Workflow,
+    WorkflowTrigger,
+};
 /// Compatibility name for [`Service`].
 pub use server::Service as HttpService;
 pub use server::Service;
