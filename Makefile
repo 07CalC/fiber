@@ -10,3 +10,6 @@ guests:
 
 test: guests
 	cargo test
+
+install cli:
+	cargo install --path crates/$(CLI)
