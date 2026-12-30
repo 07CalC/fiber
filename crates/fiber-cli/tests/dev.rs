@@ -156,6 +156,74 @@ async fn dev_serves_the_project_and_keeps_state_when_the_manifest_changes() {
 }
 
 #[tokio::test]
+async fn dev_applies_sqlite_migrations_before_publishing_a_revision() {
+    let project = TempDir::new("fiber_dev_sqlite_migrations").unwrap();
+    let root = project.path();
+    let manifest = MANIFEST
+        .replace("kv_workflow.wasm", "sqlite_workflow.wasm")
+        .replace("kv = true", "sqlite = true");
+    fs::write(
+        root.join("fiber.toml"),
+        format!("{manifest}\n[sqlite]\nmigrations = 'migrations'\n"),
+    )
+    .unwrap();
+    fs::copy(
+        guest_component("sqlite_workflow.wasm"),
+        root.join("sqlite_workflow.wasm"),
+    )
+    .unwrap();
+    let migrations = root.join("migrations");
+    fs::create_dir(&migrations).unwrap();
+    fs::write(
+        migrations.join("0001_counters.sql"),
+        "CREATE TABLE counters (name TEXT PRIMARY KEY, hits INTEGER NOT NULL);",
+    )
+    .unwrap();
+    let (mut child, address) = start(root).await;
+    assert_eq!(
+        request(address, "POST", "/message", "").await,
+        (200, "1\n".into())
+    );
+    child.kill().await.unwrap();
+
+    let path = root.join("fiber.toml");
+    let manifest = fs::read_to_string(&path)
+        .unwrap()
+        .replace("revision = \"dev\"", "revision = \"v2\"");
+    fs::write(path, manifest).unwrap();
+    let update = migrations.join("0002_update_hits.sql");
+    fs::write(
+        &update,
+        "UPDATE counters SET hits = hits + 10; SELECT no_such_function();",
+    )
+    .unwrap();
+    let error = dev_error(root).await;
+    assert!(error.contains("0002_update_hits.sql"), "{error}");
+    assert!(inspect_stdout(root, &[]).await.contains("revision \"dev\""));
+    let database =
+        rusqlite::Connection::open(root.join(".fiber/workflows/message/workflow.sqlite")).unwrap();
+    let hits: i64 = database
+        .query_row("SELECT hits FROM counters", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(hits, 1);
+
+    fs::write(&update, "UPDATE counters SET hits = hits + 10;").unwrap();
+    let (mut child, address) = start(root).await;
+    assert_eq!(
+        request(address, "GET", "/message", "").await,
+        (200, "11\n".into())
+    );
+    assert!(inspect_stdout(root, &[]).await.contains("revision \"v2\""));
+    child.kill().await.unwrap();
+
+    let (_child, address) = start(root).await;
+    assert_eq!(
+        request(address, "GET", "/message", "").await,
+        (200, "11\n".into())
+    );
+}
+
+#[tokio::test]
 async fn dev_runs_the_same_manifest_in_a_namespace_and_on_its_own() {
     let project = TempDir::new("fiber_dev_namespace").unwrap();
     let root = project.path();

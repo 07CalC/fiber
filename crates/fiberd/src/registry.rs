@@ -3,12 +3,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags};
 
 use crate::{
     MAX_QUEUE_CONCURRENCY,
-    migrations::{SCHEMA_VERSION, SCHEMA_WITHOUT_LOG_POLICY, SCHEMA_WITHOUT_QUEUE_CONCURRENCY},
+    migrations::{
+        SCHEMA_VERSION, SCHEMA_WITHOUT_LOG_POLICY, SCHEMA_WITHOUT_QUEUE_CONCURRENCY,
+        SCHEMA_WITHOUT_SQLITE_MIGRATIONS,
+    },
 };
 
 /// A deployed namespace identified by a stable ID and a display name.
@@ -45,6 +48,8 @@ pub struct Workflow {
     pub database_path: PathBuf,
     /// Whether the guest can use workflow SQLite.
     pub sqlite_enabled: bool,
+    /// Directory containing the workflow's deployment-time SQL migrations.
+    pub sqlite_migrations_path: Option<PathBuf>,
     /// Whether the guest can use its workflow's KV keyspace.
     pub kv_enabled: bool,
     /// Whether the guest can enqueue jobs in its namespace.
@@ -215,17 +220,24 @@ impl Registry {
             Connection::open_with_flags(database_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let snapshot = connection.transaction()?;
         let version: i64 = snapshot.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        let queue_concurrency_column = match version {
-            SCHEMA_VERSION | SCHEMA_WITHOUT_LOG_POLICY => "queue_concurrency",
-            SCHEMA_WITHOUT_QUEUE_CONCURRENCY => "1",
-            _ => anyhow::bail!(
-                "Unsupported master database schema version {version}; expected {SCHEMA_VERSION}"
-            ),
+        ensure!(
+            (SCHEMA_WITHOUT_QUEUE_CONCURRENCY..=SCHEMA_VERSION).contains(&version),
+            "Unsupported master database schema version {version}; expected {SCHEMA_VERSION}"
+        );
+        let queue_concurrency_column = if version > SCHEMA_WITHOUT_QUEUE_CONCURRENCY {
+            "queue_concurrency"
+        } else {
+            "1"
         };
-        let disable_logs_column = if version >= SCHEMA_VERSION {
+        let disable_logs_column = if version > SCHEMA_WITHOUT_LOG_POLICY {
             "disable_logs"
         } else {
             "0"
+        };
+        let sqlite_migrations_column = if version > SCHEMA_WITHOUT_SQLITE_MIGRATIONS {
+            "sqlite_migrations_path"
+        } else {
+            "NULL"
         };
 
         let namespaces = Self::read_namespaces(&snapshot, disable_logs_column)?;
@@ -238,7 +250,7 @@ impl Registry {
                 "SELECT route_path, namespace_id, workflow_id, revision, component_path,
                         working_directory, database_path, sqlite_enabled, kv_enabled,
                         cron_expression, queue_key, queue_enabled, event_name, events_enabled,
-                        {queue_concurrency_column}, {disable_logs_column}
+                        {queue_concurrency_column}, {disable_logs_column}, {sqlite_migrations_column}
                  FROM workflows"
             ))?;
             let rows = statement.query_map([], |row| {
@@ -256,6 +268,9 @@ impl Registry {
                         working_directory: row.get::<_, String>(5)?.into(),
                         database_path: row.get::<_, String>(6)?.into(),
                         sqlite_enabled: row.get(7)?,
+                        sqlite_migrations_path: row
+                            .get::<_, Option<String>>(16)?
+                            .map(PathBuf::from),
                         kv_enabled: row.get(8)?,
                         queue_enabled: row.get(11)?,
                         events_enabled: row.get(13)?,

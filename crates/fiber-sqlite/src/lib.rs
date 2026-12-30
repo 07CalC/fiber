@@ -1,5 +1,7 @@
 //! Parameterized SQL against a pre-provisioned workflow database.
 
+mod migrations;
+
 use std::{
     fmt,
     path::PathBuf,
@@ -14,6 +16,9 @@ use rusqlite::{
     params_from_iter,
     types::{Value as SqlValue, ValueRef},
 };
+
+use migrations::is_history_table;
+pub use migrations::migrate;
 
 const MAX_BYTES: i32 = 1024 * 1024;
 const MAX_ROWS: usize = 1024;
@@ -225,6 +230,14 @@ fn authorize(context: AuthContext<'_>) -> Authorization {
     use AuthAction::*;
 
     match context.action {
+        Read { table_name, .. }
+        | Insert { table_name }
+        | Update { table_name, .. }
+        | Delete { table_name }
+            if is_history_table(table_name) =>
+        {
+            Authorization::Deny
+        }
         Read { .. } | Insert { .. } | Update { .. } | Delete { .. }
             if context.database_name == Some("main") =>
         {

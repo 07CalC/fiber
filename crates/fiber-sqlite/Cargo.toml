@@ -4,7 +4,9 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+anyhow.workspace = true
 rusqlite = { workspace = true, features = ["hooks", "limits"] }
+sha2 = "0.10"
 tokio = { workspace = true, features = ["rt"] }
 
 [dev-dependencies]

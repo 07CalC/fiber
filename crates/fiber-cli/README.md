@@ -123,6 +123,35 @@ configured subscription limit.
 Optional `[permissions]` flags are `sqlite`, `kv`, `queue` (enqueue), and
 `events` (publish). They default to `false`.
 
+### SQLite migrations
+
+For a SQLite-enabled workflow, add a directory of host-applied migrations to
+its `fiber.toml`:
+
+```toml
+[permissions]
+sqlite = true
+
+[sqlite]
+migrations = "migrations"
+```
+
+The path is relative to that workflow's manifest. Put files such as
+`0001_create_counters.sql` and `0002_add_updated_at.sql` in the directory.
+`fiber dev` validates the deployment, applies pending SQL in version order
+to each workflow's persistent `workflow.sqlite`, and publishes the new
+revision after migrations succeed. Restart `fiber dev` to deploy new files.
+This works for both standalone and namespace projects.
+
+Each workflow's pending files run in one transaction. Leave committed files
+in place and append a higher-numbered file for new changes. Fiber tracks names
+and checksums per database and rejects edits to applied files. Write ordinary
+SQLite schema and data statements. Fiber owns the transaction and connection
+settings.
+
+See the [production registry setup](../fiberd/README.md#workflow-sqlite-migrations)
+for the same migration behavior in `fiberd`.
+
 ## Run a namespace
 
 Use a [namespace manifest](../../examples/reports/fiber.toml) to run several

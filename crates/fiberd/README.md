@@ -22,7 +22,9 @@ adds the queue trigger and enqueue permission.
 subscriptions and publish permission. [`0008_queue_concurrency.sql`](migrations/0008_queue_concurrency.sql)
 adds the per-subscription queue concurrency limit, defaulting to one.
 [`0009_disable_logs.sql`](migrations/0009_disable_logs.sql) adds an opt-out
-for logging at the namespace and workflow levels. Display names can change,
+for logging at the namespace and workflow levels.
+[`0010_workflow_sqlite_migrations.sql`](migrations/0010_workflow_sqlite_migrations.sql)
+adds a directory reference for deployment-time workflow SQL. Display names can change,
 and routes and resource scope use the stable ID. Each deployment
 records its revision and provisioned component, working directory, and
 database paths. Store absolute paths in
@@ -37,6 +39,24 @@ logging enabled. Version 7 also uses the default queue concurrency of one.
 
 For local development, [`fiber dev`](../fiber-cli/README.md) sets up and
 migrates a project-local database and starts the service for you.
+
+## Workflow SQLite migrations
+
+For a SQLite-enabled deployment, set `workflows.sqlite_migrations_path` to the
+absolute path of the workflow's SQL migration directory. The deployment
+artifact should include that directory alongside the WASM component. When
+`fiberd` starts the release, it validates the components and then applies
+pending migrations to each configured `workflows.database_path` before serving.
+The database file is created as needed in its provisioned parent directory.
+`fiber dev` sets this registry field from
+[`[sqlite].migrations`](../fiber-cli/README.md#sqlite-migrations).
+
+The registry migration in `0010` enables this configuration on an existing
+master database. Registry versions 7 through 9 still load. Each workflow
+database commits its own migration batch. If a later workflow's migrations
+fail, daemon startup fails and already committed migrations remain recorded
+in their respective databases. Stop the old daemon before deploying schema
+changes that affect its workflows.
 
 ## Production logs
 
@@ -80,6 +100,7 @@ sqlite3 -bail "$db" < crates/fiberd/migrations/0006_queue_workflows.sql
 sqlite3 -bail "$db" < crates/fiberd/migrations/0007_event_workflows.sql
 sqlite3 -bail "$db" < crates/fiberd/migrations/0008_queue_concurrency.sql
 sqlite3 -bail "$db" < crates/fiberd/migrations/0009_disable_logs.sql
+sqlite3 -bail "$db" < crates/fiberd/migrations/0010_workflow_sqlite_migrations.sql
 sqlite3 -bail "$db" < crates/fiberd/tests/fixtures/deployed_http.sql
 sqlite3 -bail "$db" <<SQL
 UPDATE workflows
@@ -111,8 +132,9 @@ on `/alpha`:
 
 ```sh
 cp "${CARGO_TARGET_DIR:-target}/wasm32-wasip2/release/examples/sqlite_workflow.wasm" "$demo/counter.wasm"
-sqlite3 -bail "$demo/alpha.sqlite" 'CREATE TABLE counters (name TEXT PRIMARY KEY, hits INTEGER NOT NULL);'
-sqlite3 -bail "$db" "UPDATE workflows SET component_path = '$demo/counter.wasm', sqlite_enabled = 1 WHERE route_path = '/alpha';"
+mkdir -p "$demo/counter-migrations"
+printf '%s\n' 'CREATE TABLE IF NOT EXISTS counters (name TEXT PRIMARY KEY, hits INTEGER NOT NULL);' > "$demo/counter-migrations/0001_counters.sql"
+sqlite3 -bail "$db" "UPDATE workflows SET component_path = '$demo/counter.wasm', sqlite_enabled = 1, sqlite_migrations_path = '$demo/counter-migrations' WHERE route_path = '/alpha';"
 cargo run --locked -p fiberd -- "$db" 127.0.0.1:3000
 ```
 
@@ -121,7 +143,7 @@ the counter and `curl http://127.0.0.1:3000/alpha` reads it. The guest uses the
 [typed SQLite interface](../../wit/fiber-sqlite/workflow.wit). `fiberd` opens
 only the database in the active deployment; the guest cannot supply a path
 or open another database through this interface. Schema setup is done by the
-host; enabling SQLite does not create a new file.
+host using the ordered migration files during startup.
 
 ## Try the KV workflow
 

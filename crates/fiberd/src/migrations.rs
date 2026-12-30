@@ -1,5 +1,9 @@
+use std::{fs, path::Path};
+
 use anyhow::{Context, Result, ensure};
 use rusqlite::Connection;
+
+use crate::Registry;
 
 const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0001_http_registry.sql"),
@@ -11,11 +15,13 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0007_event_workflows.sql"),
     include_str!("../migrations/0008_queue_concurrency.sql"),
     include_str!("../migrations/0009_disable_logs.sql"),
+    include_str!("../migrations/0010_workflow_sqlite_migrations.sql"),
 ];
 
 pub(crate) const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 pub(crate) const SCHEMA_WITHOUT_QUEUE_CONCURRENCY: i64 = 7;
 pub(crate) const SCHEMA_WITHOUT_LOG_POLICY: i64 = 8;
+pub(crate) const SCHEMA_WITHOUT_SQLITE_MIGRATIONS: i64 = 9;
 
 /// Apply missing master schema migrations on a writable connection.
 ///
@@ -62,6 +68,46 @@ pub fn migrate_master_database(connection: &Connection) -> Result<()> {
             }
             return Err(error);
         }
+    }
+    Ok(())
+}
+
+pub(crate) fn migrate_workflow_databases(registry: &Registry, database: &Path) -> Result<()> {
+    let mut workflows: Vec<_> = registry
+        .workflows()
+        .filter_map(|workflow| Some((workflow, workflow.sqlite_migrations_path.as_deref()?)))
+        .collect();
+    if workflows.is_empty() {
+        return Ok(());
+    }
+    let master = fs::canonicalize(database)?;
+    let resources = master.with_file_name("resources.sqlite");
+    workflows.sort_unstable_by_key(|(workflow, _)| (&workflow.namespace_id, &workflow.workflow_id));
+    for (workflow, directory) in workflows {
+        let path = &workflow.database_path;
+        let result = (|| {
+            let parent = path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            let file = path
+                .file_name()
+                .context("Workflow database must be a file path")?;
+            let absolute = fs::canonicalize(parent)?.join(file);
+            ensure!(
+                absolute != master && absolute != resources,
+                "Workflow migrations require a database separate from service databases"
+            );
+            fiber_sqlite::migrate(path, directory)
+        })();
+        result.with_context(|| {
+            format!(
+                "Could not migrate SQLite database '{}' for workflow '{}/{}'",
+                path.display(),
+                workflow.namespace_id,
+                workflow.workflow_id,
+            )
+        })?;
     }
     Ok(())
 }

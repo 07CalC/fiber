@@ -258,12 +258,13 @@ async fn http_workflows_keep_sqlite_writes_in_their_own_database() {
     let dir = TempDir::new("fiberd_sqlite_workflow").unwrap();
     let master = dir.path().join("master.sqlite");
     let connection = seed_deployments(&master, "examples/sqlite_workflow.wasm");
-    for id in ["alpha", "beta"] {
-        Connection::open(dir.path().join(format!("{id}.sqlite")))
-            .unwrap()
-            .execute_batch("CREATE TABLE counters (name TEXT PRIMARY KEY, hits INTEGER NOT NULL);")
-            .unwrap();
-    }
+    let migrations = dir.path().join("counter-migrations");
+    fs::create_dir(&migrations).unwrap();
+    fs::write(
+        migrations.join("0001_counters.sql"),
+        "CREATE TABLE counters (name TEXT PRIMARY KEY, hits INTEGER NOT NULL);",
+    )
+    .unwrap();
     connection
         .execute_batch(
             "UPDATE workflows SET sqlite_enabled = 1;
@@ -274,6 +275,12 @@ async fn http_workflows_keep_sqlite_writes_in_their_own_database() {
              SELECT 'empty', workflow_id, revision, '/disabled',
                     component_path, working_directory, database_path
              FROM workflows WHERE route_path = '/alpha';",
+        )
+        .unwrap();
+    connection
+        .execute(
+            "UPDATE workflows SET sqlite_migrations_path = ?1 WHERE sqlite_enabled = 1",
+            [migrations.to_str().unwrap()],
         )
         .unwrap();
 
@@ -732,6 +739,7 @@ fn seed_deployments(master: &Path, component: &str) -> Connection {
         include_str!("../migrations/0007_event_workflows.sql"),
         include_str!("../migrations/0008_queue_concurrency.sql"),
         include_str!("../migrations/0009_disable_logs.sql"),
+        include_str!("../migrations/0010_workflow_sqlite_migrations.sql"),
         include_str!("fixtures/deployed_http.sql"),
     ] {
         connection.execute_batch(sql).unwrap();

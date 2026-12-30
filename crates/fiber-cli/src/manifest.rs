@@ -45,6 +45,13 @@ pub(crate) struct WorkflowManifest {
     pub(crate) disable_logs: bool,
     #[serde(default)]
     pub(crate) permissions: Permissions,
+    pub(crate) sqlite: Option<Sqlite>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Sqlite {
+    pub(crate) migrations: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -289,6 +296,20 @@ impl WorkflowManifest {
             "Component '{}' must be a file",
             manifest.component.display()
         );
+        if let Some(sqlite) = &mut manifest.sqlite {
+            let directory = path.with_file_name(&sqlite.migrations);
+            sqlite.migrations = directory.canonicalize().with_context(|| {
+                format!(
+                    "Could not resolve SQLite migrations '{}'",
+                    directory.display()
+                )
+            })?;
+            ensure!(
+                sqlite.migrations.is_dir(),
+                "SQLite migrations '{}' must be a directory",
+                directory.display()
+            );
+        }
         manifest.path = path;
         Ok(manifest)
     }
@@ -301,6 +322,16 @@ impl WorkflowManifest {
             !self.component.as_os_str().is_empty() && self.component.is_relative(),
             "Component must be a path relative to fiber.toml"
         );
+        if let Some(sqlite) = &self.sqlite {
+            ensure!(
+                self.permissions.sqlite,
+                "[sqlite] requires permissions.sqlite = true"
+            );
+            ensure!(
+                !sqlite.migrations.as_os_str().is_empty() && sqlite.migrations.is_relative(),
+                "SQLite migrations must be a directory path relative to fiber.toml"
+            );
+        }
         match &self.trigger {
             Trigger::Http { path } => ensure!(
                 path.starts_with('/')

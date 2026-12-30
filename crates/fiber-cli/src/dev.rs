@@ -142,7 +142,7 @@ fn write_workflow(
     ensure_directory(&workflow_dir)?;
     ensure_directory(&files_dir)?;
     let workflow_db = workflow_dir.join("workflow.sqlite");
-    if manifest.permissions.sqlite {
+    if manifest.permissions.sqlite && manifest.sqlite.is_none() {
         Connection::open_with_flags(&workflow_db, CREATE_DATABASE)
             .with_context(|| format!("Could not initialize '{}'", workflow_db.display()))?;
     }
@@ -154,13 +154,18 @@ fn write_workflow(
         Trigger::Event { name } => (None, None, None, Some(name), 1),
     };
     let permissions = &manifest.permissions;
+    let sqlite_migrations = manifest
+        .sqlite
+        .as_ref()
+        .map(|sqlite| registry_path(&sqlite.migrations))
+        .transpose()?;
     transaction.execute(
         "INSERT INTO workflows (
              namespace_id, workflow_id, revision, route_path, cron_expression,
              queue_key, event_name, component_path, working_directory, database_path,
              sqlite_enabled, kv_enabled, queue_enabled, events_enabled, queue_concurrency,
-             disable_logs
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+             disable_logs, sqlite_migrations_path
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
         params![
             namespace,
             manifest.id,
@@ -178,6 +183,7 @@ fn write_workflow(
             permissions.events,
             concurrency as i64,
             manifest.disable_logs,
+            sqlite_migrations,
         ],
     )?;
     Ok(())

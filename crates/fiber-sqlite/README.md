@@ -2,8 +2,9 @@
 
 `fiber-sqlite` runs one parameterized statement at a time against an existing
 SQLite database selected by the host. SQLite work runs on Tokio's blocking
-pool. This crate does not provision databases or choose which workflow can
-access a database.
+pool. The host chooses which workflow can access a database. Hosts can call
+`fiber_sqlite::migrate` during deployment to create or upgrade that database
+from numbered SQL files.
 
 Queries are read-only. Writes can insert, update, or delete rows; the schema
 must already exist. The guest cannot attach another database, run schema or

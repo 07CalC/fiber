@@ -74,10 +74,10 @@ async fn run(
     address: SocketAddr,
     logger: &Logger,
 ) -> Result<()> {
-    let service = Service::load_registry(database, registry, logger.clone()).await?;
     let listener = TcpListener::bind(address)
         .await
         .with_context(|| format!("Could not listen on {address}"))?;
+    let service = Service::load_registry(database, registry, logger.clone()).await?;
     service
         .serve(listener, async {
             if let Err(error) = shutdown_signal().await {

@@ -89,7 +89,8 @@ impl Service {
     /// Compile workflows from a registry snapshot already loaded from this database.
     /// The database path locates the durable service state.
     /// # Errors
-    /// Returns an error if a workflow or service resource cannot be prepared.
+    /// Returns an error if a workflow, its SQLite migrations, or a service
+    /// resource cannot be prepared.
     pub async fn load_registry(
         database_path: impl AsRef<Path>,
         registry: Registry,
@@ -160,6 +161,7 @@ impl Service {
                 ),
                 None => (Vec::new(), HashMap::new()),
             };
+            crate::migrations::migrate_workflow_databases(&registry, &database_path)?;
             Ok(Self {
                 registry,
                 runtime: Arc::new(runtime),
