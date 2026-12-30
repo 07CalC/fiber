@@ -14,6 +14,7 @@ const USAGE: &str = "Usage: fiber <command>\n\
                      \n\
                      fiber init [directory]  Create a Rust workflow namespace.\n\
                      fiber dev [options]     Run a local workflow or namespace.\n\
+                     fiber migrate           Apply local workflow SQLite migrations.\n\
                      fiber inspect [job ID]  Inspect deployed workflows or a local queue job.";
 
 const INIT_USAGE: &str = "Usage: fiber init [directory]\n\
@@ -27,6 +28,10 @@ const DEV_USAGE: &str = "Usage: fiber dev [--listen <address>] [--verbose]\n\
                      \n\
                      --listen <address>  Listen address (default: 127.0.0.1:3000).\n\
                      --verbose           Show full invocation details.";
+
+const MIGRATE_USAGE: &str = "Usage: fiber migrate\n\
+                         \n\
+                         Apply pending SQLite migrations for the workflows in ./fiber.toml.";
 
 const INSPECT_USAGE: &str = "Usage: fiber inspect [job <id>]\n\
                          \n\
@@ -45,10 +50,19 @@ async fn main() -> Result<()> {
         [] | ["--help" | "-h"] => println!("{USAGE}"),
         ["init", "--help" | "-h"] => println!("{INIT_USAGE}"),
         ["dev", "--help" | "-h"] => println!("{DEV_USAGE}"),
+        ["migrate", "--help" | "-h"] => println!("{MIGRATE_USAGE}"),
         ["init"] => init::run(Path::new("."))?,
         ["init", directory] if !directory.starts_with('-') => init::run(Path::new(directory))?,
         ["init", ..] => bail!("{INIT_USAGE}"),
         ["dev", options @ ..] => run_dev(options).await?,
+        ["migrate"] => {
+            let project =
+                env::current_dir().context("Could not determine the project directory")?;
+            tokio::task::spawn_blocking(move || dev::migrate(&project))
+                .await
+                .context("Local migration task failed")??;
+        }
+        ["migrate", ..] => bail!("{MIGRATE_USAGE}"),
         ["inspect", "--help" | "-h"] | ["inspect", "job", "--help" | "-h"] => {
             println!("{INSPECT_USAGE}");
         }

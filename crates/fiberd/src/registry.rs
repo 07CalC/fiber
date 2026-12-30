@@ -48,7 +48,7 @@ pub struct Workflow {
     pub database_path: PathBuf,
     /// Whether the guest can use workflow SQLite.
     pub sqlite_enabled: bool,
-    /// Directory containing the workflow's deployment-time SQL migrations.
+    /// Directory containing SQL migrations for the deployment layer to apply.
     pub sqlite_migrations_path: Option<PathBuf>,
     /// Whether the guest can use its workflow's KV keyspace.
     pub kv_enabled: bool,

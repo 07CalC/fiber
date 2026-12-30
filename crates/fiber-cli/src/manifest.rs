@@ -45,13 +45,13 @@ pub(crate) struct WorkflowManifest {
     pub(crate) disable_logs: bool,
     #[serde(default)]
     pub(crate) permissions: Permissions,
-    pub(crate) sqlite: Option<Sqlite>,
+    sqlite: Option<Sqlite>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Sqlite {
-    pub(crate) migrations: PathBuf,
+struct Sqlite {
+    migrations: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -284,34 +284,30 @@ impl WorkflowManifest {
         manifest
             .validate()
             .with_context(|| format!("Invalid manifest '{}'", path.display()))?;
-        let component = path.with_file_name(&manifest.component);
-        manifest.component = component.canonicalize().with_context(|| {
+        manifest.path = path;
+        Ok(manifest)
+    }
+
+    pub(crate) fn resolve_component(&mut self) -> Result<()> {
+        let component = self.path.with_file_name(&self.component);
+        self.component = component.canonicalize().with_context(|| {
             format!(
                 "Could not find component '{}'; build it first",
                 component.display()
             )
         })?;
         ensure!(
-            manifest.component.is_file(),
+            self.component.is_file(),
             "Component '{}' must be a file",
-            manifest.component.display()
+            self.component.display()
         );
-        if let Some(sqlite) = &mut manifest.sqlite {
-            let directory = path.with_file_name(&sqlite.migrations);
-            sqlite.migrations = directory.canonicalize().with_context(|| {
-                format!(
-                    "Could not resolve SQLite migrations '{}'",
-                    directory.display()
-                )
-            })?;
-            ensure!(
-                sqlite.migrations.is_dir(),
-                "SQLite migrations '{}' must be a directory",
-                directory.display()
-            );
-        }
-        manifest.path = path;
-        Ok(manifest)
+        Ok(())
+    }
+
+    pub(crate) fn sqlite_migrations_path(&self) -> Option<PathBuf> {
+        self.sqlite
+            .as_ref()
+            .map(|sqlite| self.path.with_file_name(&sqlite.migrations))
     }
 
     fn validate(&self) -> Result<()> {

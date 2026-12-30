@@ -72,7 +72,15 @@ pub fn migrate_master_database(connection: &Connection) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn migrate_workflow_databases(registry: &Registry, database: &Path) -> Result<()> {
+/// Apply configured SQLite migrations before activating a staged deployment.
+///
+/// Pass the loaded candidate registry and its database path. The deployment
+/// layer owns this blocking operation and must provision workflow database
+/// parent directories and coordinate activation with any running daemon.
+/// # Errors
+/// Returns an error if a path or migration is invalid or cannot be applied.
+/// Each workflow database commits independently.
+pub fn migrate_workflow_databases(registry: &Registry, database: &Path) -> Result<()> {
     let mut workflows: Vec<_> = registry
         .workflows()
         .filter_map(|workflow| Some((workflow, workflow.sqlite_migrations_path.as_deref()?)))

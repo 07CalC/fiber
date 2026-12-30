@@ -17,6 +17,7 @@ use crate::manifest::{LOCAL_NAMESPACE, Project, Trigger, WorkflowManifest};
 const STATE_DIRECTORY: &str = ".fiber";
 const SERVICE_DIRECTORY: &str = "service";
 const MASTER_DATABASE: &str = "master.sqlite";
+const WORKFLOW_DATABASE: &str = "workflow.sqlite";
 
 const CREATE_DATABASE: OpenFlags = OpenFlags::SQLITE_OPEN_CREATE
     .union(OpenFlags::SQLITE_OPEN_READ_WRITE)
@@ -33,6 +34,42 @@ pub(crate) fn master_database(project: &Path) -> PathBuf {
         .join(STATE_DIRECTORY)
         .join(SERVICE_DIRECTORY)
         .join(MASTER_DATABASE)
+}
+
+pub(crate) fn migrate(directory: &Path) -> Result<()> {
+    let directory = directory.canonicalize()?;
+    let project = Project::load(&directory)?;
+    let mut workflows = project
+        .workflows
+        .iter()
+        .filter_map(|workflow| Some((workflow, workflow.sqlite_migrations_path()?)))
+        .peekable();
+    if workflows.peek().is_none() {
+        println!("No workflow SQLite migrations configured.");
+        return Ok(());
+    }
+
+    let state_directory = directory.join(STATE_DIRECTORY);
+    ensure_directory(&state_directory)?;
+    let workflows_dir = workflows_directory(&state_directory, &project.namespace_id)?;
+    for (workflow, migrations) in workflows {
+        let workflow_dir = workflows_dir.join(&workflow.id);
+        ensure_directory(&workflow_dir)?;
+        let database = workflow_dir.join(WORKFLOW_DATABASE);
+        fiber_sqlite::migrate(&database, &migrations).with_context(|| {
+            format!(
+                "Could not migrate SQLite database '{}' for workflow '{}/{}'",
+                database.display(),
+                project.namespace_id,
+                workflow.id
+            )
+        })?;
+        println!(
+            "SQLite migrations up to date for {}/{}",
+            project.namespace_id, workflow.id
+        );
+    }
+    Ok(())
 }
 
 pub(crate) async fn load(directory: PathBuf, verbose: bool) -> Result<(Service, Deployment)> {
@@ -61,7 +98,10 @@ pub(crate) async fn load(directory: PathBuf, verbose: bool) -> Result<(Service, 
 }
 
 fn prepare(directory: &Path) -> Result<(Deployment, NamedTempFile)> {
-    let project = Project::load(directory)?;
+    let mut project = Project::load(directory)?;
+    for workflow in &mut project.workflows {
+        workflow.resolve_component()?;
+    }
     let state_directory = directory.join(STATE_DIRECTORY);
     ensure_directory(&state_directory)?;
     let lock = File::options()
@@ -76,17 +116,7 @@ fn prepare(directory: &Path) -> Result<(Deployment, NamedTempFile)> {
 
     let service_dir = state_directory.join(SERVICE_DIRECTORY);
     ensure_directory(&service_dir)?;
-    // Keep the standalone layout for the existing local namespace.
-    let workflows_dir = if project.namespace_id == LOCAL_NAMESPACE {
-        state_directory.join("workflows")
-    } else {
-        let namespaces_dir = state_directory.join("namespaces");
-        ensure_directory(&namespaces_dir)?;
-        let namespace_dir = namespaces_dir.join(&project.namespace_id);
-        ensure_directory(&namespace_dir)?;
-        namespace_dir.join("workflows")
-    };
-    ensure_directory(&workflows_dir)?;
+    let workflows_dir = workflows_directory(&state_directory, &project.namespace_id)?;
 
     // The candidate must be beside the active registry so fiberd opens the
     // same resources.sqlite while preparing it. A failed load drops the candidate.
@@ -107,6 +137,20 @@ fn prepare(directory: &Path) -> Result<(Deployment, NamedTempFile)> {
         _lock: lock,
     };
     Ok((deployment, snapshot))
+}
+
+fn workflows_directory(state_directory: &Path, namespace: &str) -> Result<PathBuf> {
+    let workflows = if namespace == LOCAL_NAMESPACE {
+        state_directory.join("workflows")
+    } else {
+        let namespaces = state_directory.join("namespaces");
+        ensure_directory(&namespaces)?;
+        let namespace_dir = namespaces.join(namespace);
+        ensure_directory(&namespace_dir)?;
+        namespace_dir.join("workflows")
+    };
+    ensure_directory(&workflows)?;
+    Ok(workflows)
 }
 
 fn write_deployment(database: &Path, project: &Project, workflows_dir: &Path) -> Result<()> {
@@ -141,8 +185,8 @@ fn write_workflow(
     let files_dir = workflow_dir.join("files");
     ensure_directory(&workflow_dir)?;
     ensure_directory(&files_dir)?;
-    let workflow_db = workflow_dir.join("workflow.sqlite");
-    if manifest.permissions.sqlite && manifest.sqlite.is_none() {
+    let workflow_db = workflow_dir.join(WORKFLOW_DATABASE);
+    if manifest.permissions.sqlite {
         Connection::open_with_flags(&workflow_db, CREATE_DATABASE)
             .with_context(|| format!("Could not initialize '{}'", workflow_db.display()))?;
     }
@@ -154,10 +198,10 @@ fn write_workflow(
         Trigger::Event { name } => (None, None, None, Some(name), 1),
     };
     let permissions = &manifest.permissions;
-    let sqlite_migrations = manifest
-        .sqlite
-        .as_ref()
-        .map(|sqlite| registry_path(&sqlite.migrations))
+    let sqlite_migrations = manifest.sqlite_migrations_path();
+    let sqlite_migrations = sqlite_migrations
+        .as_deref()
+        .map(registry_path)
         .transpose()?;
     transaction.execute(
         "INSERT INTO workflows (

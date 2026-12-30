@@ -156,7 +156,7 @@ async fn dev_serves_the_project_and_keeps_state_when_the_manifest_changes() {
 }
 
 #[tokio::test]
-async fn dev_applies_sqlite_migrations_before_publishing_a_revision() {
+async fn migrate_applies_local_sqlite_changes_only_when_requested() {
     let project = TempDir::new("fiber_dev_sqlite_migrations").unwrap();
     let root = project.path();
     let manifest = MANIFEST
@@ -167,11 +167,6 @@ async fn dev_applies_sqlite_migrations_before_publishing_a_revision() {
         format!("{manifest}\n[sqlite]\nmigrations = 'migrations'\n"),
     )
     .unwrap();
-    fs::copy(
-        guest_component("sqlite_workflow.wasm"),
-        root.join("sqlite_workflow.wasm"),
-    )
-    .unwrap();
     let migrations = root.join("migrations");
     fs::create_dir(&migrations).unwrap();
     fs::write(
@@ -179,13 +174,20 @@ async fn dev_applies_sqlite_migrations_before_publishing_a_revision() {
         "CREATE TABLE counters (name TEXT PRIMARY KEY, hits INTEGER NOT NULL);",
     )
     .unwrap();
+    let output = migrate_command(root).await;
+    assert!(output.status.success(), "{output:?}");
+    assert!(!root.join(".fiber/service/master.sqlite").exists());
+
+    fs::copy(
+        guest_component("sqlite_workflow.wasm"),
+        root.join("sqlite_workflow.wasm"),
+    )
+    .unwrap();
     let (mut child, address) = start(root).await;
     assert_eq!(
         request(address, "POST", "/message", "").await,
         (200, "1\n".into())
     );
-    child.kill().await.unwrap();
-
     let path = root.join("fiber.toml");
     let manifest = fs::read_to_string(&path)
         .unwrap()
@@ -197,30 +199,58 @@ async fn dev_applies_sqlite_migrations_before_publishing_a_revision() {
         "UPDATE counters SET hits = hits + 10; SELECT no_such_function();",
     )
     .unwrap();
-    let error = dev_error(root).await;
-    assert!(error.contains("0002_update_hits.sql"), "{error}");
+    let output = migrate_command(root).await;
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("0002_update_hits.sql"), "{stderr}");
     assert!(inspect_stdout(root, &[]).await.contains("revision \"dev\""));
-    let database =
-        rusqlite::Connection::open(root.join(".fiber/workflows/message/workflow.sqlite")).unwrap();
-    let hits: i64 = database
-        .query_row("SELECT hits FROM counters", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(hits, 1);
-
-    fs::write(&update, "UPDATE counters SET hits = hits + 10;").unwrap();
-    let (mut child, address) = start(root).await;
     assert_eq!(
         request(address, "GET", "/message", "").await,
-        (200, "11\n".into())
+        (200, "1\n".into())
     );
-    assert!(inspect_stdout(root, &[]).await.contains("revision \"v2\""));
     child.kill().await.unwrap();
 
+    fs::write(&update, "UPDATE counters SET hits = hits + 10;").unwrap();
     let (_child, address) = start(root).await;
     assert_eq!(
         request(address, "GET", "/message", "").await,
+        (200, "1\n".into())
+    );
+    assert!(inspect_stdout(root, &[]).await.contains("revision \"v2\""));
+    for _ in 0..2 {
+        let output = migrate_command(root).await;
+        assert!(output.status.success(), "{output:?}");
+    }
+    assert_eq!(
+        request(address, "GET", "/message", "").await,
         (200, "11\n".into())
     );
+}
+
+#[tokio::test]
+async fn migrate_uses_namespace_paths_without_starting_a_deployment() {
+    let project = TempDir::new("fiber_dev_namespace_migrations").unwrap();
+    let root = project.path();
+    let (_, worker) = reports_project(root);
+    let manifest = fs::read_to_string(worker.join("fiber.toml")).unwrap();
+    fs::write(
+        worker.join("fiber.toml"),
+        format!("{manifest}\n[permissions]\nsqlite = true\n[sqlite]\nmigrations = 'migrations'\n"),
+    )
+    .unwrap();
+    let migrations = worker.join("migrations");
+    fs::create_dir(&migrations).unwrap();
+    fs::write(
+        migrations.join("0001_reports.sql"),
+        "CREATE TABLE reports (id INTEGER PRIMARY KEY);",
+    )
+    .unwrap();
+    let output = migrate_command(root).await;
+    assert!(output.status.success(), "{output:?}");
+    let workflows = root.join(".fiber/namespaces/reports/workflows");
+    assert!(workflows.join("report-worker/workflow.sqlite").is_file());
+    assert!(!workflows.join("submit-report").exists());
+    assert!(!root.join(".fiber/service").exists());
 }
 
 #[tokio::test]
@@ -1011,6 +1041,20 @@ async fn inspect_command(project: &Path, args: &[&str]) -> Output {
     )
     .await
     .expect("timed out inspecting the local deployment")
+    .unwrap()
+}
+
+async fn migrate_command(project: &Path) -> Output {
+    timeout(
+        Duration::from_secs(10),
+        Command::new(env!("CARGO_BIN_EXE_fiber"))
+            .current_dir(project)
+            .arg("migrate")
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .expect("timed out applying workflow migrations")
     .unwrap()
 }
 

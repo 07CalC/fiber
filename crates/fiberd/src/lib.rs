@@ -8,7 +8,7 @@ mod queue;
 mod registry;
 mod server;
 
-pub use migrations::migrate_master_database;
+pub use migrations::{migrate_master_database, migrate_workflow_databases};
 pub use queue::MAX_QUEUE_CONCURRENCY;
 /// Compatibility name for [`Registry`].
 pub use registry::Registry as HttpRegistry;

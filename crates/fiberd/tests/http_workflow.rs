@@ -6,7 +6,7 @@ use std::{
 };
 
 use fiber_log::Logger;
-use fiberd::HttpService;
+use fiberd::{HttpService, Registry, migrate_workflow_databases};
 use rusqlite::{Connection, params};
 use serde_json::Value;
 use tempdir::TempDir;
@@ -284,6 +284,13 @@ async fn http_workflows_keep_sqlite_writes_in_their_own_database() {
         )
         .unwrap();
 
+    let server = TestServer::start(&master).await;
+    assert_eq!(request(server.address, "GET", "/alpha", "").await.0, 500);
+    assert!(!dir.path().join("alpha.sqlite").exists());
+    server.stop().await;
+
+    let registry = Registry::load(&master).await.unwrap();
+    migrate_workflow_databases(&registry, &master).unwrap();
     let server = TestServer::start(&master).await;
     let address = server.address;
 

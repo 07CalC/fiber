@@ -493,6 +493,7 @@ dependencies = [
  "anyhow",
  "fiber-log",
  "fiber-queue",
+ "fiber-sqlite",
  "fiberd",
  "http",
  "rusqlite",

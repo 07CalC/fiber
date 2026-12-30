@@ -11,6 +11,7 @@ path = "src/main.rs"
 anyhow.workspace = true
 fiber-log.workspace = true
 fiber-queue.workspace = true
+fiber-sqlite.workspace = true
 fiberd = { path = "../fiberd" }
 http.workspace = true
 rusqlite.workspace = true

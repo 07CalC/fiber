@@ -138,10 +138,19 @@ migrations = "migrations"
 
 The path is relative to that workflow's manifest. Put files such as
 `0001_create_counters.sql` and `0002_add_updated_at.sql` in the directory.
-`fiber dev` validates the deployment, applies pending SQL in version order
-to each workflow's persistent `workflow.sqlite`, and publishes the new
-revision after migrations succeed. Restart `fiber dev` to deploy new files.
-This works for both standalone and namespace projects.
+Run `fiber migrate` from the standalone workflow or namespace directory to
+apply pending files in version order to each configured workflow's persistent
+`workflow.sqlite`. You can run it before building the WASM components or
+while `fiber dev` is running. For a schema change that requires new guest
+code, stop `fiber dev`, migrate, then start it with the rebuilt component.
+
+```sh
+fiber migrate
+fiber dev
+```
+
+Run `fiber migrate` again after adding a SQL file. `fiber dev` uses the
+schema already present in each workflow database.
 
 Each workflow's pending files run in one transaction. Leave committed files
 in place and append a higher-numbered file for new changes. Fiber tracks names
@@ -149,8 +158,8 @@ and checksums per database and rejects edits to applied files. Write ordinary
 SQLite schema and data statements. Fiber owns the transaction and connection
 settings.
 
-See the [production registry setup](../fiberd/README.md#workflow-sqlite-migrations)
-for the same migration behavior in `fiberd`.
+See the [production deployment hook](../fiberd/README.md#workflow-sqlite-migrations)
+for applying the same migrations during deployment.
 
 ## Run a namespace
 

@@ -37,26 +37,31 @@ Apply any missing migrations in order before updating an existing master
 database. The registry loader reads version 7 and version 8 snapshots with
 logging enabled. Version 7 also uses the default queue concurrency of one.
 
-For local development, [`fiber dev`](../fiber-cli/README.md) sets up and
-migrates a project-local database and starts the service for you.
+For local development, [`fiber dev`](../fiber-cli/README.md) prepares a local
+deployment registry and starts the service.
 
 ## Workflow SQLite migrations
 
-For a SQLite-enabled deployment, set `workflows.sqlite_migrations_path` to the
-absolute path of the workflow's SQL migration directory. The deployment
-artifact should include that directory alongside the WASM component. When
-`fiberd` starts the release, it validates the components and then applies
-pending migrations to each configured `workflows.database_path` before serving.
-The database file is created as needed in its provisioned parent directory.
-`fiber dev` sets this registry field from
-[`[sqlite].migrations`](../fiber-cli/README.md#sqlite-migrations).
+The control plane can call `fiberd::migrate_workflow_databases` during
+deployment, after provisioning workflow database directories and before
+publishing the staged registry. Supply the candidate `Registry` and the path
+to its master database. Run this blocking call on a deployment worker, and
+publish only after it succeeds. `fiberd` serves workflows using the schema
+already present in their database files.
+
+For each SQLite-enabled workflow with migrations, set
+`workflows.sqlite_migrations_path` to the absolute path of its SQL directory
+in the candidate registry. Keep the SQL files alongside the release artifacts.
+The migration hook creates the workflow database file as needed and applies
+pending SQL in order. Use [`fiber migrate`](../fiber-cli/README.md#sqlite-migrations)
+for local workflow databases.
 
 The registry migration in `0010` enables this configuration on an existing
 master database. Registry versions 7 through 9 still load. Each workflow
 database commits its own migration batch. If a later workflow's migrations
-fail, daemon startup fails and already committed migrations remain recorded
-in their respective databases. Stop the old daemon before deploying schema
-changes that affect its workflows.
+fail, the control plane can abort publication and retry the deployment.
+Earlier committed migrations remain recorded in their respective databases.
+Coordinate incompatible schema changes with any workers serving the old revision.
 
 ## Production logs
 
@@ -134,7 +139,8 @@ on `/alpha`:
 cp "${CARGO_TARGET_DIR:-target}/wasm32-wasip2/release/examples/sqlite_workflow.wasm" "$demo/counter.wasm"
 mkdir -p "$demo/counter-migrations"
 printf '%s\n' 'CREATE TABLE IF NOT EXISTS counters (name TEXT PRIMARY KEY, hits INTEGER NOT NULL);' > "$demo/counter-migrations/0001_counters.sql"
-sqlite3 -bail "$db" "UPDATE workflows SET component_path = '$demo/counter.wasm', sqlite_enabled = 1, sqlite_migrations_path = '$demo/counter-migrations' WHERE route_path = '/alpha';"
+sqlite3 -bail "$demo/alpha.sqlite" < "$demo/counter-migrations/0001_counters.sql"
+sqlite3 -bail "$db" "UPDATE workflows SET component_path = '$demo/counter.wasm', sqlite_enabled = 1 WHERE route_path = '/alpha';"
 cargo run --locked -p fiberd -- "$db" 127.0.0.1:3000
 ```
 
@@ -143,7 +149,7 @@ the counter and `curl http://127.0.0.1:3000/alpha` reads it. The guest uses the
 [typed SQLite interface](../../wit/fiber-sqlite/workflow.wit). `fiberd` opens
 only the database in the active deployment; the guest cannot supply a path
 or open another database through this interface. Schema setup is done by the
-host using the ordered migration files during startup.
+host before serving the deployed workflow.
 
 ## Try the KV workflow
 
