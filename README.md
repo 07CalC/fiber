@@ -45,6 +45,9 @@ See the [CLI guide](crates/fiber-cli/README.md) for manifests and local state, o
 the [Rust SDK quickstart](crates/fiber-sdk/README.md#write-a-workflow) for a
 standalone workflow.
 
+Use [`fiber deploy plan` and `fiber deploy apply`](crates/fiber-cli/README.md#deploy-a-namespace)
+to publish prebuilt workflows to a standalone `fiberd`.
+
 ## Crates
 
 | Crate | Start here if you want to… |

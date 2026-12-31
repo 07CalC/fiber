@@ -494,6 +494,7 @@ dependencies = [
  "fiber-log",
  "fiber-manifest",
  "fiber-queue",
+ "fiber-runtime",
  "fiber-sqlite",
  "fiberd",
  "rusqlite",

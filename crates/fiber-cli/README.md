@@ -257,6 +257,37 @@ the printed project directory and acknowledges the job. To run only the HTTP
 workflow, start `fiber dev` from `workflows/submit-report` on a free port. It
 will accept jobs into its own local queue without starting a worker.
 
+## Deploy a namespace
+
+Use the namespace directory containing `fiber.toml` and prebuilt WASM
+components. Use a dedicated data directory shared by the deploy CLI and
+`fiberd` under the same OS account. The example grants queue access to the
+reports namespace.
+
+```sh
+mkdir -p ./fiber-data
+fiber deploy plan ./reports --database ./fiber-data/master.sqlite --allow queue
+fiber deploy apply ./reports --database ./fiber-data/master.sqlite --allow queue
+fiberd ./fiber-data/master.sqlite 127.0.0.1:3000
+```
+
+From another terminal, use the status command to check activation:
+
+```sh
+fiber deploy status --database ./fiber-data/master.sqlite
+```
+
+`plan` validates components, checks route conflicts, and lists pending SQL.
+`apply` copies the artifacts to a release directory, provisions workflow
+storage, runs SQL migrations for the target namespace, and publishes the
+desired release. Pass `--allow` with the resource grants you approve for this
+deployment. Production uses the manifests' `[env]` values.
+
+Deploy subsequent releases with the same commands while `fiberd` is
+running. Keep workflow IDs stable to reuse their data. Use backward-compatible
+SQL migrations for live upgrades because the previous revision can still
+serve while migrations run. [Daemon activation and storage layout](../fiberd/README.md#control-plane-deployments)
+
 ## Inspect a local deployment
 
 From the directory where you started `fiber dev`, run:

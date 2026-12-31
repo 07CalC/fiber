@@ -7,14 +7,17 @@ use fiber_manifest::Project;
 use tokio::net::TcpListener;
 
 mod check;
+mod deploy;
 mod dev;
 mod init;
 mod inspect;
+mod registry_writer;
 
 const USAGE: &str = "Usage: fiber <command>\n\
                      \n\
                      fiber init [directory]  Create a Rust workflow namespace.\n\
                      fiber dev [options]     Run a local workflow or namespace.\n\
+                     fiber deploy          Plan or publish a namespace release.\n\
                      fiber check            Validate manifests and show effective local settings.\n\
                      fiber migrate           Apply local workflow SQLite migrations.\n\
                      fiber inspect [job ID]  Inspect deployed workflows or a local queue job.";
@@ -56,6 +59,8 @@ async fn main() -> Result<()> {
         [] | ["--help" | "-h"] => println!("{USAGE}"),
         ["init", "--help" | "-h"] => println!("{INIT_USAGE}"),
         ["dev", "--help" | "-h"] => println!("{DEV_USAGE}"),
+        ["deploy"] | ["deploy", "--help" | "-h"] => println!("{}", deploy::USAGE),
+        ["deploy", arguments @ ..] => deploy::run(arguments).await?,
         ["check", "--help" | "-h"] => println!("{CHECK_USAGE}"),
         ["migrate", "--help" | "-h"] => println!("{MIGRATE_USAGE}"),
         ["init"] => init::run(Path::new("."))?,

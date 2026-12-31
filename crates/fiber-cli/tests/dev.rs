@@ -23,6 +23,267 @@ const REPORT_WORKER: &str =
 const DEV_STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[tokio::test]
+async fn deploy_adopts_releases_on_the_same_listener_and_drains_queue_workers() {
+    let temp = TempDir::new("fiber_live_deploy").unwrap();
+    let root = temp.path();
+    let project = root.join("project");
+    fs::create_dir(&project).unwrap();
+    let (_, worker) = reports_project(&project);
+    fs::copy(
+        guest_component("queue_concurrency.wasm"),
+        worker.join("queue_workflow.wasm"),
+    )
+    .unwrap();
+    let counter = project.join("workflows/counter");
+    fs::create_dir_all(counter.join("migrations")).unwrap();
+    fs::copy(
+        guest_component("sqlite_workflow.wasm"),
+        counter.join("counter.wasm"),
+    )
+    .unwrap();
+    let manifest = r#"
+kind = "workflow"
+schema_version = 1
+id = "counter"
+component = "counter.wasm"
+[trigger.http]
+path = "/count"
+[resources.sqlite]
+migrations = "migrations"
+"#;
+    fs::write(counter.join("fiber.toml"), manifest).unwrap();
+    fs::write(
+        counter.join("migrations/0001_create.sql"),
+        "CREATE TABLE counters(name TEXT PRIMARY KEY, hits INTEGER NOT NULL);",
+    )
+    .unwrap();
+    let master = root.join("master.sqlite");
+    let denied = deploy_command(&project, &master, "plan", &[]).await;
+    assert!(!denied.status.success());
+    let preview = deploy_command(&project, &master, "plan", &["--allow", "queue,sqlite"]).await;
+    assert!(preview.status.success(), "{preview:?}");
+    assert!(String::from_utf8_lossy(&preview.stdout).contains("Pending SQL: 0001_create.sql"));
+    assert!(!master.exists());
+
+    let applied = deploy_command(&project, &master, "apply", &["--allow", "queue,sqlite"]).await;
+    assert!(applied.status.success(), "{applied:?}");
+    let first = fiberd::deployment::status(&master)
+        .unwrap()
+        .desired
+        .unwrap();
+    let mut daemon = TestDaemon::start(&master).await;
+    wait_for_release(&master, &first.id).await;
+    assert_eq!(
+        request(daemon.address, "POST", "/count", "").await,
+        (200, "1\n".into())
+    );
+
+    let files = root.join("namespaces/reports/workflows/report-worker/files");
+    let before = submit_report(daemon.address, "old revision").await;
+    assert_eq!(report_output(&files, &before).await, "started");
+    fs::copy(
+        guest_component("queue_workflow.wasm"),
+        worker.join("queue_workflow.wasm"),
+    )
+    .unwrap();
+    fs::write(
+        counter.join("fiber.toml"),
+        manifest.replace("/count", "/count-v2"),
+    )
+    .unwrap();
+    fs::write(
+        counter.join("migrations/0002_hits.sql"),
+        "UPDATE counters SET hits = hits + 10;",
+    )
+    .unwrap();
+
+    let applied = deploy_command(&project, &master, "apply", &["--allow", "queue,sqlite"]).await;
+    assert!(applied.status.success(), "{applied:?}");
+    let status = fiberd::deployment::status(&master).unwrap();
+    let second = status.desired.unwrap();
+    assert_eq!(status.serving.unwrap().id, first.id);
+    assert_eq!(request(daemon.address, "GET", "/count-v2", "").await.0, 404);
+    let after = submit_report(daemon.address, "queued across deployment").await;
+    let service_log = root.join("logs/service.jsonl");
+    timeout(Duration::from_secs(15), async {
+        loop {
+            if fs::read_to_string(&service_log)
+                .unwrap()
+                .lines()
+                .any(|line| {
+                    line.contains("\"event\":\"deployment_draining\"") && line.contains(&second.id)
+                })
+            {
+                break;
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("daemon did not start draining the old release");
+    release_queue_job(&files, &before);
+    wait_for_release(&master, &second.id).await;
+    assert_eq!(
+        request(daemon.address, "GET", "/count-v2", "").await,
+        (200, "11\n".into())
+    );
+    assert_eq!(request(daemon.address, "GET", "/count", "").await.0, 404);
+    assert_eq!(
+        report_output(&files, &after).await,
+        "queued across deployment"
+    );
+    assert!(
+        fiber_queue::inspect_job(&root.join("resources.sqlite"), "reports", &before)
+            .unwrap()
+            .is_none()
+    );
+
+    let bad = counter.join("migrations/0003_broken.sql");
+    fs::write(
+        &bad,
+        "UPDATE counters SET hits = 0; SELECT missing_function();",
+    )
+    .unwrap();
+    let failed = deploy_command(&project, &master, "apply", &["--allow", "queue,sqlite"]).await;
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("0003_broken.sql"));
+    fs::remove_file(bad).unwrap();
+    fs::write(counter.join("counter.wasm"), "broken component").unwrap();
+    let failed = deploy_command(&project, &master, "apply", &["--allow", "queue,sqlite"]).await;
+    assert!(!failed.status.success());
+    assert_eq!(
+        fiberd::deployment::status(&master)
+            .unwrap()
+            .desired
+            .unwrap()
+            .id,
+        second.id
+    );
+
+    // A candidate can become unreadable after publication. Its failure must
+    // not replace the serving snapshot, including after a daemon restart.
+    let missing = fiberd::deployment::Release {
+        id: "missing".into(),
+        namespace_id: "reports".into(),
+        registry_path: root.join("missing.sqlite"),
+    };
+    fiberd::deployment::publish(&master, &missing, Some(&second.id)).unwrap();
+    timeout(Duration::from_secs(15), async {
+        loop {
+            if fiberd::deployment::status(&master)
+                .unwrap()
+                .activation_error
+                .is_some()
+            {
+                break;
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        request(daemon.address, "GET", "/count-v2", "").await,
+        (200, "11\n".into())
+    );
+    daemon.stop().await;
+    daemon = TestDaemon::start(&master).await;
+    assert_eq!(
+        request(daemon.address, "GET", "/count-v2", "").await,
+        (200, "11\n".into())
+    );
+    daemon.stop().await;
+}
+
+async fn deploy_command(project: &Path, master: &Path, command: &str, options: &[&str]) -> Output {
+    timeout(
+        Duration::from_secs(30),
+        Command::new(env!("CARGO_BIN_EXE_fiber"))
+            .args(["deploy", command])
+            .arg(project)
+            .arg("--database")
+            .arg(master)
+            .args(options)
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .expect("deployment command timed out")
+    .unwrap()
+}
+
+async fn wait_for_release(master: &Path, id: &str) {
+    timeout(Duration::from_secs(20), async {
+        loop {
+            let status = fiberd::deployment::status(master).unwrap();
+            assert!(
+                status.activation_error.is_none(),
+                "{:?}",
+                status.activation_error
+            );
+            if status.serving.is_some_and(|release| release.id == id) {
+                break;
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("deployment did not activate");
+}
+
+struct TestDaemon {
+    address: SocketAddr,
+    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+    task: tokio::task::JoinHandle<anyhow::Result<()>>,
+}
+
+impl TestDaemon {
+    async fn start(master: &Path) -> Self {
+        let log = master.with_file_name("logs").join("service.jsonl");
+        let offset = fs::metadata(&log).map_or(0, |metadata| metadata.len() as usize);
+        let (shutdown, stopped) = tokio::sync::oneshot::channel();
+        let master = master.to_owned();
+        let task = tokio::spawn(async move {
+            fiberd::serve_deployments(&master, "127.0.0.1:0".parse().unwrap(), async {
+                let _ = stopped.await;
+            })
+            .await
+        });
+        let address = timeout(Duration::from_secs(20), async {
+            loop {
+                assert!(!task.is_finished(), "daemon exited during startup");
+                if let Ok(content) = fs::read_to_string(&log) {
+                    for line in content.get(offset..).unwrap_or_default().lines() {
+                        if let Some((_, rest)) = line.split_once("\"address\":\"")
+                            && let Some((address, _)) = rest.split_once('"')
+                        {
+                            return address.parse().unwrap();
+                        }
+                    }
+                }
+                sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("daemon did not start");
+        Self {
+            address,
+            shutdown: Some(shutdown),
+            task,
+        }
+    }
+
+    async fn stop(&mut self) {
+        self.shutdown.take().unwrap().send(()).unwrap();
+        timeout(Duration::from_secs(10), &mut self.task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+}
+
+#[tokio::test]
 async fn init_creates_a_self_contained_namespace_that_builds_and_runs() {
     let parent = TempDir::new("fiber_init").unwrap();
     let root = parent.path().join("My-Reports");

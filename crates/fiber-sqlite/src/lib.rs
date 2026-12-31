@@ -18,7 +18,7 @@ use rusqlite::{
 };
 
 use migrations::is_history_table;
-pub use migrations::migrate;
+pub use migrations::{migrate, pending_migrations};
 
 const MAX_BYTES: i32 = 1024 * 1024;
 const MAX_ROWS: usize = 1024;

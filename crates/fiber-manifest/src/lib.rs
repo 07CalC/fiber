@@ -28,6 +28,8 @@ pub const DEFAULT_DEV_ADDRESS: SocketAddr = SocketAddr::V4(std::net::SocketAddrV
 
 /// A standalone workflow or a namespace and its member workflows.
 pub struct Project {
+    /// Whether the root manifest declares a namespace.
+    pub is_namespace: bool,
     /// Stable namespace ID.
     pub namespace_id: String,
     /// Namespace display name.
@@ -216,6 +218,7 @@ impl Project {
         let path = directory.join("fiber.toml");
         match format::read_document(&path)? {
             Document::Workflow(workflow) => Ok(Self {
+                is_namespace: false,
                 namespace_id: LOCAL_NAMESPACE.into(),
                 namespace_name: "Development".into(),
                 description: None,
@@ -251,6 +254,7 @@ impl Project {
                     .collect::<Result<Vec<_>>>()?;
                 validate_workflows(&workflows)?;
                 Ok(Self {
+                    is_namespace: true,
                     namespace_name: name.unwrap_or_else(|| id.clone()),
                     namespace_id: id,
                     description,

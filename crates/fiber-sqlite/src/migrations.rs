@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use rusqlite::{
-    Connection, OpenFlags, TransactionBehavior,
+    Connection, OpenFlags, OptionalExtension, TransactionBehavior,
     config::DbConfig,
     hooks::{AuthAction, AuthContext, Authorization},
     params,
@@ -62,9 +62,66 @@ pub fn migrate(database: &Path, directory: &Path) -> Result<()> {
          ) STRICT",
     )?;
 
+    let pending = pending(&transaction, &migrations)?;
+    for migration in pending {
+        running_script.store(true, Ordering::Relaxed);
+        let result = transaction.execute_batch(&migration.sql);
+        running_script.store(false, Ordering::Relaxed);
+        result.with_context(|| format!("Could not apply migration '{}'", migration.name))?;
+        transaction.execute(
+            "INSERT INTO main._fiber_migrations (version, name, checksum) VALUES (?1, ?2, ?3)",
+            params![
+                migration.version,
+                migration.name,
+                migration.checksum.as_slice()
+            ],
+        )?;
+    }
+    transaction
+        .commit()
+        .context("Could not commit workflow migrations")
+}
+
+/// List unapplied SQL files and verify applied history without writing the database.
+///
+/// # Errors
+/// Returns an error if the migrations or recorded history cannot be read or
+/// if an applied migration was changed, moved, or removed.
+pub fn pending_migrations(database: &Path, directory: &Path) -> Result<Vec<String>> {
+    let migrations = read_migrations(directory)?;
+    if !database.try_exists()? {
+        return Ok(migrations
+            .into_iter()
+            .map(|migration| migration.name)
+            .collect());
+    }
+    let connection = Connection::open_with_flags(
+        database,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    let history_exists = connection
+        .query_row(
+            "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = '_fiber_migrations'",
+            [],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    let pending = if history_exists {
+        pending(&connection, &migrations)?
+    } else {
+        migrations.iter()
+    };
+    Ok(pending.map(|migration| migration.name.clone()).collect())
+}
+
+fn pending<'a>(
+    connection: &Connection,
+    migrations: &'a [Migration],
+) -> Result<std::slice::Iter<'a, Migration>> {
     let mut pending = migrations.iter();
     {
-        let mut history = transaction.prepare(
+        let mut history = connection.prepare(
             "SELECT version, name, checksum FROM main._fiber_migrations ORDER BY version",
         )?;
         let mut applied = history.query([])?;
@@ -85,23 +142,7 @@ pub fn migrate(database: &Path, directory: &Path) -> Result<()> {
         }
     }
 
-    for migration in pending {
-        running_script.store(true, Ordering::Relaxed);
-        let result = transaction.execute_batch(&migration.sql);
-        running_script.store(false, Ordering::Relaxed);
-        result.with_context(|| format!("Could not apply migration '{}'", migration.name))?;
-        transaction.execute(
-            "INSERT INTO main._fiber_migrations (version, name, checksum) VALUES (?1, ?2, ?3)",
-            params![
-                migration.version,
-                migration.name,
-                migration.checksum.as_slice()
-            ],
-        )?;
-    }
-    transaction
-        .commit()
-        .context("Could not commit workflow migrations")
+    Ok(pending)
 }
 
 fn read_migrations(directory: &Path) -> Result<Vec<Migration>> {

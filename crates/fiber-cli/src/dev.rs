@@ -1,26 +1,25 @@
 mod banner;
 
 use std::{
-    fs::{self, File},
-    io::ErrorKind,
+    fs::File,
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use fiber_log::Logger;
-use fiber_manifest::{LOCAL_NAMESPACE, Project, Trigger, WorkflowManifest};
+use fiber_manifest::{LOCAL_NAMESPACE, Project};
 use fiberd::{Registry, Service};
-use rusqlite::{Connection, OpenFlags, Transaction, params};
+use rusqlite::Connection;
 use tempfile::NamedTempFile;
+
+use crate::registry_writer::{
+    CREATE_DATABASE, WorkflowFiles, ensure_directory, provision_database, write_namespace,
+};
 
 const STATE_DIRECTORY: &str = ".fiber";
 const SERVICE_DIRECTORY: &str = "service";
 const MASTER_DATABASE: &str = "master.sqlite";
 const WORKFLOW_DATABASE: &str = "workflow.sqlite";
-
-const CREATE_DATABASE: OpenFlags = OpenFlags::SQLITE_OPEN_CREATE
-    .union(OpenFlags::SQLITE_OPEN_READ_WRITE)
-    .union(OpenFlags::SQLITE_OPEN_NOFOLLOW);
 
 pub(crate) struct Deployment {
     project: Project,
@@ -161,125 +160,21 @@ fn write_deployment(database: &Path, project: &Project, workflows_dir: &Path) ->
     connection.pragma_update(None, "foreign_keys", true)?;
 
     let transaction = connection.transaction()?;
-    transaction.execute(
-        "INSERT INTO namespaces (id, name, disable_logs, description) VALUES (?1, ?2, ?3, ?4)",
-        params![
-            project.namespace_id,
-            project.namespace_name,
-            project.disable_logs,
-            project.description,
-        ],
-    )?;
-    for (name, entry) in project.namespace_environment(true) {
-        transaction.execute(
-            "INSERT INTO namespace_environment (namespace_id, name, value) VALUES (?1, ?2, ?3)",
-            params![project.namespace_id, name, entry.value],
-        )?;
-    }
-    for workflow in &project.workflows {
-        write_workflow(&transaction, project, workflows_dir, workflow)
-            .with_context(|| format!("Could not deploy '{}'", workflow.path.display()))?;
-    }
+    write_namespace(&transaction, project, true, None, |workflow| {
+        let workflow_dir = workflows_dir.join(&workflow.id);
+        let files = WorkflowFiles {
+            component: workflow.component.clone(),
+            migrations: workflow.sqlite_migrations_path(),
+            working_directory: workflow_dir.join("files"),
+            database: workflow_dir.join(WORKFLOW_DATABASE),
+        };
+        ensure_directory(&workflow_dir)?;
+        ensure_directory(&files.working_directory)?;
+        if workflow.permissions.sqlite {
+            provision_database(&files.database)?;
+        }
+        Ok(files)
+    })?;
     transaction.commit()?;
     Ok(())
-}
-
-fn write_workflow(
-    transaction: &Transaction<'_>,
-    project: &Project,
-    workflows_dir: &Path,
-    manifest: &WorkflowManifest,
-) -> Result<()> {
-    let namespace = &project.namespace_id;
-    let workflow_dir = workflows_dir.join(&manifest.id);
-    let files_dir = workflow_dir.join("files");
-    ensure_directory(&workflow_dir)?;
-    ensure_directory(&files_dir)?;
-    let workflow_db = workflow_dir.join(WORKFLOW_DATABASE);
-    if manifest.permissions.sqlite {
-        Connection::open_with_flags(&workflow_db, CREATE_DATABASE)
-            .with_context(|| format!("Could not initialize '{}'", workflow_db.display()))?;
-    }
-
-    let (route, cron, queue, event, concurrency) = match &manifest.trigger {
-        Trigger::Http { path } => (Some(path), None, None, None, 1),
-        Trigger::Cron { expression } => (None, Some(expression), None, None, 1),
-        Trigger::Queue { key, concurrency } => (None, None, Some(key), None, *concurrency),
-        Trigger::Event { name } => (None, None, None, Some(name), 1),
-    };
-    let permissions = &manifest.permissions;
-    let sqlite_migrations = manifest.sqlite_migrations_path();
-    let sqlite_migrations = sqlite_migrations
-        .as_deref()
-        .map(registry_path)
-        .transpose()?;
-    let runtime = project.runtime_for(manifest);
-    let memory_bytes = manifest
-        .runtime
-        .memory_bytes
-        .or(project.runtime_defaults.memory_bytes)
-        .map(|_| runtime.memory.value as i64);
-    let timeout_ms = manifest
-        .runtime
-        .timeout_ms
-        .or(project.runtime_defaults.timeout_ms)
-        .map(|_| runtime.timeout.value as i64);
-    transaction.execute(
-        "INSERT INTO workflows (
-             namespace_id, workflow_id, revision, route_path, cron_expression,
-             queue_key, event_name, component_path, working_directory, database_path,
-             sqlite_enabled, kv_enabled, queue_enabled, events_enabled, queue_concurrency,
-             disable_logs, sqlite_migrations_path, name, description, memory_bytes, timeout_ms
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
-        params![
-            namespace,
-            manifest.id,
-            manifest.revision.as_deref().unwrap_or("dev"),
-            route,
-            cron,
-            queue,
-            event,
-            registry_path(&manifest.component)?,
-            registry_path(&files_dir)?,
-            registry_path(&workflow_db)?,
-            permissions.sqlite,
-            permissions.kv,
-            permissions.queue,
-            permissions.events,
-            concurrency as i64,
-            manifest.disable_logs,
-            sqlite_migrations,
-            manifest.name,
-            manifest.description,
-            memory_bytes,
-            timeout_ms,
-        ],
-    )?;
-    for (name, entry) in manifest.workflow_environment(true) {
-        transaction.execute(
-            "INSERT INTO workflow_environment (namespace_id, workflow_id, name, value) VALUES (?1, ?2, ?3, ?4)",
-            params![namespace, manifest.id, name, entry.value],
-        )?;
-    }
-    Ok(())
-}
-
-fn ensure_directory(path: &Path) -> Result<()> {
-    match fs::create_dir(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-            ensure!(
-                fs::symlink_metadata(path)?.is_dir(),
-                "'{}' must be a directory",
-                path.display()
-            );
-            Ok(())
-        }
-        Err(error) => Err(error).with_context(|| format!("Could not create '{}'", path.display())),
-    }
-}
-
-fn registry_path(path: &Path) -> Result<&str> {
-    path.to_str()
-        .with_context(|| format!("Path '{}' must be UTF-8", path.display()))
 }

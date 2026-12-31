@@ -9,7 +9,7 @@ use fiber_events::{Delivery, Error, Publisher, Store, Subscription};
 use fiber_log::{Logger, Trigger};
 use fiber_runtime::{EventComponent, WorkflowExecutionConfig, WorkflowRuntime};
 use serde_json::json;
-use tokio::sync::{Semaphore, oneshot};
+use tokio::sync::{Semaphore, oneshot, watch};
 
 use crate::{Registry, Workflow, logging, registry::BACKGROUND_TIMEOUT_MS};
 
@@ -94,6 +94,7 @@ impl EventSubscriber {
         mut config: WorkflowExecutionConfig,
         capacity: &Semaphore,
         logger: &Logger,
+        drain: watch::Receiver<bool>,
     ) {
         config.wasi.limits.timeout = Some(
             self.workflow
@@ -101,10 +102,13 @@ impl EventSubscriber {
                 .unwrap_or(BACKGROUND_TIMEOUT_MS)
                 .min(BACKGROUND_TIMEOUT_MS),
         );
-        loop {
+        while !*drain.borrow() {
             let Ok(permit) = capacity.acquire().await else {
                 return;
             };
+            if *drain.borrow() {
+                return;
+            }
             let delivery = match self.subscription.claim().await {
                 Ok(Some(delivery)) => delivery,
                 Ok(None) => {

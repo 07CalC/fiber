@@ -201,63 +201,7 @@ impl Service {
             )
             .await;
         let state = Arc::new(self);
-        let mut background = JoinSet::new();
-        for job in &state.cron_jobs {
-            let job = Arc::clone(job);
-            let state = Arc::clone(&state);
-            background.spawn(async move {
-                // The namespace was checked when loading this registry snapshot.
-                if let Some(namespace) = state.registry.namespace(&job.workflow.namespace_id) {
-                    let config = state.execution_config(&job.workflow, namespace);
-                    job.run(
-                        &state.runtime,
-                        config,
-                        &state.cron_capacity,
-                        state.logger_for(&job.workflow),
-                    )
-                    .await;
-                }
-            });
-        }
-        let (queue_shutdown, queue_running) = watch::channel(());
-        let mut queue_dispatchers = JoinSet::new();
-        for consumer in &state.queue_consumers {
-            let consumer = Arc::clone(consumer);
-            let state = Arc::clone(&state);
-            let shutdown = queue_running.clone();
-            queue_dispatchers.spawn(async move {
-                if let Some(namespace) = state.registry.namespace(&consumer.workflow.namespace_id) {
-                    let config = state.execution_config(&consumer.workflow, namespace);
-                    consumer
-                        .run(
-                            &state.runtime,
-                            config,
-                            &state.queue_capacity,
-                            state.logger_for(&consumer.workflow),
-                            shutdown,
-                        )
-                        .await;
-                }
-            });
-        }
-        for subscriber in &state.event_subscribers {
-            let subscriber = Arc::clone(subscriber);
-            let state = Arc::clone(&state);
-            background.spawn(async move {
-                if let Some(namespace) = state.registry.namespace(&subscriber.workflow.namespace_id)
-                {
-                    let config = state.execution_config(&subscriber.workflow, namespace);
-                    subscriber
-                        .run(
-                            &state.runtime,
-                            config,
-                            &state.event_capacity,
-                            state.logger_for(&subscriber.workflow),
-                        )
-                        .await;
-                }
-            });
-        }
+        let background = state.start_background();
         let result = fiber_http::serve_with_access_filter(
             listener,
             {
@@ -280,20 +224,7 @@ impl Service {
             },
         )
         .await;
-        // Let each dispatcher cancel and join its workers before draining logs.
-        drop(queue_shutdown);
-        background.shutdown().await;
-        while let Some(result) = queue_dispatchers.join_next().await {
-            if let Err(error) = result {
-                state
-                    .logger
-                    .service(
-                        "queue_dispatcher_failed",
-                        json!({"error": error.to_string()}),
-                    )
-                    .await;
-            }
-        }
+        background.stop(&state.logger).await;
         state
             .logger
             .service(
@@ -304,7 +235,80 @@ impl Service {
         result.and(state.logger.flush().await)
     }
 
-    async fn handle(&self, request: Request<RequestBody>) -> Response<Bytes> {
+    pub(crate) fn start_background(self: &Arc<Self>) -> Background {
+        let mut background = JoinSet::new();
+        let (drain, running) = watch::channel(false);
+        for job in &self.cron_jobs {
+            let job = Arc::clone(job);
+            let state = Arc::clone(self);
+            let drain = running.clone();
+            background.spawn(async move {
+                // The namespace was checked when loading this registry snapshot.
+                if let Some(namespace) = state.registry.namespace(&job.workflow.namespace_id) {
+                    let config = state.execution_config(&job.workflow, namespace);
+                    job.run(
+                        &state.runtime,
+                        config,
+                        &state.cron_capacity,
+                        state.logger_for(&job.workflow),
+                        drain,
+                    )
+                    .await;
+                }
+            });
+        }
+        let mut queue_dispatchers = JoinSet::new();
+        for consumer in &self.queue_consumers {
+            let consumer = Arc::clone(consumer);
+            let state = Arc::clone(self);
+            let shutdown = running.clone();
+            queue_dispatchers.spawn(async move {
+                if let Some(namespace) = state.registry.namespace(&consumer.workflow.namespace_id) {
+                    let config = state.execution_config(&consumer.workflow, namespace);
+                    consumer
+                        .run(
+                            &state.runtime,
+                            config,
+                            &state.queue_capacity,
+                            state.logger_for(&consumer.workflow),
+                            shutdown,
+                        )
+                        .await;
+                }
+            });
+        }
+        for subscriber in &self.event_subscribers {
+            let subscriber = Arc::clone(subscriber);
+            let state = Arc::clone(self);
+            let drain = running.clone();
+            background.spawn(async move {
+                if let Some(namespace) = state.registry.namespace(&subscriber.workflow.namespace_id)
+                {
+                    let config = state.execution_config(&subscriber.workflow, namespace);
+                    subscriber
+                        .run(
+                            &state.runtime,
+                            config,
+                            &state.event_capacity,
+                            state.logger_for(&subscriber.workflow),
+                            drain,
+                        )
+                        .await;
+                }
+            });
+        }
+        Background {
+            background,
+            queue_dispatchers,
+            drain,
+        }
+    }
+
+    pub(crate) fn logger(&self) -> &Logger {
+        &self.logger
+    }
+
+    pub(crate) async fn handle(&self, request: Request<RequestBody>) -> Response<Bytes> {
         let Some(route) = self.registry.resolve(request.uri().path()) else {
             Self::log_http_rejection(
                 &self.logger,
@@ -440,6 +444,57 @@ impl Service {
                 .get(&namespace.id)
                 .filter(|_| workflow.events_enabled)
                 .cloned(),
+        }
+    }
+}
+
+pub(crate) struct Background {
+    background: JoinSet<()>,
+    queue_dispatchers: JoinSet<()>,
+    drain: watch::Sender<bool>,
+}
+
+impl Background {
+    pub(crate) fn stop_admitting(&self) {
+        self.drain.send_replace(true);
+    }
+
+    pub(crate) async fn drain(&mut self, logger: &Logger) {
+        while let Some(result) = self.background.join_next().await {
+            if let Err(error) = result {
+                logger
+                    .service(
+                        "background_task_failed",
+                        json!({"error": error.to_string()}),
+                    )
+                    .await;
+            }
+        }
+        join_queue_dispatchers(&mut self.queue_dispatchers, logger).await;
+    }
+
+    pub(crate) async fn stop(self, logger: &Logger) {
+        let Self {
+            mut background,
+            mut queue_dispatchers,
+            drain,
+        } = self;
+        // Closing the channel cancels workers before invocation logs drain.
+        drop(drain);
+        background.shutdown().await;
+        join_queue_dispatchers(&mut queue_dispatchers, logger).await;
+    }
+}
+
+async fn join_queue_dispatchers(dispatchers: &mut JoinSet<()>, logger: &Logger) {
+    while let Some(result) = dispatchers.join_next().await {
+        if let Err(error) = result {
+            logger
+                .service(
+                    "queue_dispatcher_failed",
+                    json!({"error": error.to_string()}),
+                )
+                .await;
         }
     }
 }

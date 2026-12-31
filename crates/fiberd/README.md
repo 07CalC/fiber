@@ -1,9 +1,9 @@
 # fiberd
 
 `fiberd` serves deployed WASI Preview 2 HTTP components, runs scheduled
-cron workflows, and delivers durable queue jobs and events. It loads a
-read-only snapshot of the master SQLite database through Tokio and checks
-and compiles components at startup. Each invocation runs in a fresh store
+cron workflows, and delivers durable queue jobs and events. It loads and
+compiles a SQLite registry snapshot at startup and adopts published releases
+while serving. Each invocation runs in a fresh store
 with its namespace's environment variables and its workflow directory
 mounted at `/`.
 
@@ -27,6 +27,8 @@ for logging at the namespace and workflow levels.
 adds a directory reference for deployment-time workflow SQL.
 [`0011_workflow_settings.sql`](migrations/0011_workflow_settings.sql) adds
 descriptions, workflow display names, environment overrides, and runtime limits.
+[`0012_deployments.sql`](migrations/0012_deployments.sql) records immutable
+release snapshots, the desired release, and the daemon's last activation result.
 Display names can change,
 and routes and resource scope use the stable ID. Each deployment
 records its revision and provisioned component, working directory, and
@@ -49,6 +51,40 @@ loads the deployed settings at startup.
 
 For local development, [`fiber dev`](../fiber-cli/README.md) prepares a local
 deployment registry and starts the service.
+
+## Control-plane deployments
+
+[`fiber deploy apply`](../fiber-cli/README.md#deploy-a-namespace) creates an
+immutable release containing component copies, SQL files, and a complete
+registry snapshot. It publishes the desired release in `master.sqlite`.
+Each release changes one namespace and carries forward the other namespaces
+from the last serving snapshot.
+
+`fiberd` polls the desired release, compiles the candidate, then stops old
+background dispatchers from admitting work and lets their current invocations
+finish. The HTTP listener stays open and in-flight requests keep their
+original snapshot. Incoming requests use the new snapshot after activation.
+The daemon records the serving release or the activation error in
+`master.sqlite`, and starts from the last serving snapshot after a restart.
+
+The deployment writer and daemon each take a local lock. Run one daemon per
+registry. Deployment status is available through `fiber deploy status`,
+including for namespaces with logs disabled. The serving field records the
+last successful activation.
+
+```text
+<data-directory>/
+  master.sqlite
+  resources.sqlite
+  releases/<release-id>/registry.sqlite
+  releases/<release-id>/<workflow-id>/
+  namespaces/<namespace-id>/workflows/<workflow-id>/files/
+  namespaces/<namespace-id>/workflows/<workflow-id>/workflow.sqlite
+```
+
+Durable queue, event, and KV records stay in `resources.sqlite`. Workflow
+databases and mounted directories stay under their stable workflow IDs.
+Retain release directories referenced by any deployed namespace.
 
 ## Workflow SQLite migrations
 
@@ -117,6 +153,7 @@ sqlite3 -bail "$db" < crates/fiberd/migrations/0008_queue_concurrency.sql
 sqlite3 -bail "$db" < crates/fiberd/migrations/0009_disable_logs.sql
 sqlite3 -bail "$db" < crates/fiberd/migrations/0010_workflow_sqlite_migrations.sql
 sqlite3 -bail "$db" < crates/fiberd/migrations/0011_workflow_settings.sql
+sqlite3 -bail "$db" < crates/fiberd/migrations/0012_deployments.sql
 sqlite3 -bail "$db" < crates/fiberd/tests/fixtures/deployed_http.sql
 sqlite3 -bail "$db" <<SQL
 UPDATE workflows

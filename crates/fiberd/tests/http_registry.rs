@@ -221,7 +221,9 @@ async fn queue_concurrency_defaults_to_one_before_and_after_migration() {
     let connection = seed(&database_path);
     connection
         .execute_batch(
-            "DROP TABLE workflow_environment;
+            "DROP TABLE deployment_status;
+             DROP TABLE deployment_releases;
+             DROP TABLE workflow_environment;
              ALTER TABLE namespaces DROP COLUMN description;
              ALTER TABLE workflows DROP COLUMN name;
              ALTER TABLE workflows DROP COLUMN description;

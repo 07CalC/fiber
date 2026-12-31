@@ -17,6 +17,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0009_disable_logs.sql"),
     include_str!("../migrations/0010_workflow_sqlite_migrations.sql"),
     include_str!("../migrations/0011_workflow_settings.sql"),
+    include_str!("../migrations/0012_deployments.sql"),
 ];
 
 pub(crate) const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
@@ -83,8 +84,30 @@ pub fn migrate_master_database(connection: &Connection) -> Result<()> {
 /// Returns an error if a path or migration is invalid or cannot be applied.
 /// Each workflow database commits independently.
 pub fn migrate_workflow_databases(registry: &Registry, database: &Path) -> Result<()> {
+    migrate_selected_databases(registry, database, |_| true)
+}
+
+/// Apply migrations for a single namespace in a candidate registry.
+///
+/// Pass the service's master database path to identify its protected databases.
+/// # Errors
+/// Returns an error if a path or migration is invalid or cannot be applied.
+pub fn migrate_namespace_databases(
+    registry: &Registry,
+    database: &Path,
+    namespace: &str,
+) -> Result<()> {
+    migrate_selected_databases(registry, database, |id| id == namespace)
+}
+
+fn migrate_selected_databases(
+    registry: &Registry,
+    database: &Path,
+    selected: impl Fn(&str) -> bool,
+) -> Result<()> {
     let mut workflows: Vec<_> = registry
         .workflows()
+        .filter(|workflow| selected(&workflow.namespace_id))
         .filter_map(|workflow| Some((workflow, workflow.sqlite_migrations_path.as_deref()?)))
         .collect();
     if workflows.is_empty() {

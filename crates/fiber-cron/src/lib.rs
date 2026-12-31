@@ -38,23 +38,43 @@ impl Schedule {
     /// # Errors
     ///
     /// Returns a [`CronError`] if the schedule cannot determine another tick.
-    pub async fn run<Fut>(&self, mut invoke: impl FnMut(i64) -> Fut) -> Result<(), CronError>
+    pub async fn run<Fut>(&self, invoke: impl FnMut(i64) -> Fut) -> Result<(), CronError>
+    where
+        Fut: Future<Output = ()>,
+    {
+        self.run_until(invoke, std::future::pending()).await
+    }
+
+    /// Stop scheduling when `stop` resolves, allowing the current tick to finish.
+    /// # Errors
+    /// Returns an error if the schedule cannot determine another tick.
+    pub async fn run_until<Fut>(
+        &self,
+        mut invoke: impl FnMut(i64) -> Fut,
+        stop: impl Future<Output = ()>,
+    ) -> Result<(), CronError>
     where
         Fut: Future<Output = ()>,
     {
         let mut after = SystemTime::now();
+        tokio::pin!(stop);
         loop {
             let scheduled = self
                 .0
                 .find_next_occurrence(&DateTime::<Utc>::from(after), false)?;
             let scheduled_at: SystemTime = scheduled.into();
-            while let Ok(delay) = scheduled_at.duration_since(SystemTime::now()) {
-                if delay.is_zero() {
-                    break;
-                }
-                // Recheck wall time so a clock adjustment does not leave the
-                // schedule waiting on a stale monotonic timer.
-                tokio::time::sleep(delay.min(Duration::from_secs(1))).await;
+            tokio::select! {
+                biased;
+                () = &mut stop => return Ok(()),
+                () = async {
+                    while let Ok(delay) = scheduled_at.duration_since(SystemTime::now()) {
+                        if delay.is_zero() {
+                            break;
+                        }
+                        // A wall-clock adjustment can invalidate a long timer.
+                        tokio::time::sleep(delay.min(Duration::from_secs(1))).await;
+                    }
+                } => {}
             }
             invoke(scheduled.timestamp_millis()).await;
             after = SystemTime::now().max(scheduled_at);

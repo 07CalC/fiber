@@ -81,16 +81,22 @@ impl QueueConsumer {
         mut config: WorkflowExecutionConfig,
         capacity: &Arc<Semaphore>,
         logger: &Logger,
-        mut shutdown: watch::Receiver<()>,
+        mut shutdown: watch::Receiver<bool>,
     ) {
         // A long-lived handler can extend the 30-second lease as it works.
         config.wasi.limits.timeout =
             Some(WorkflowTrigger::Queue(&self.key).timeout_ms(self.workflow.timeout_ms));
         let mut workers = JoinSet::new();
+        let drain = shutdown.clone();
         tokio::select! {
             biased;
-            _ = shutdown.changed() => {},
-            () = self.dispatch(runtime, &config, capacity, logger, &mut workers) => {},
+            _ = shutdown.wait_for(|_| false) => {},
+            () = async {
+                self.dispatch(runtime, &config, capacity, logger, &mut workers, &drain).await;
+                while let Some(result) = workers.join_next().await {
+                    self.report_worker_result(logger, result).await;
+                }
+            } => {},
         }
         workers.shutdown().await;
     }
@@ -102,8 +108,9 @@ impl QueueConsumer {
         capacity: &Arc<Semaphore>,
         logger: &Logger,
         workers: &mut JoinSet<()>,
+        drain: &watch::Receiver<bool>,
     ) {
-        loop {
+        while !*drain.borrow() {
             while let Some(result) = workers.try_join_next() {
                 self.report_worker_result(logger, result).await;
             }
@@ -119,6 +126,9 @@ impl QueueConsumer {
             let Ok(permit) = Arc::clone(capacity).acquire_owned().await else {
                 return;
             };
+            if *drain.borrow() {
+                return;
+            }
             let delivery = match self.subscription.claim().await {
                 Ok(Some(delivery)) => delivery,
                 Ok(None) => {
