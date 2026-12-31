@@ -14,11 +14,26 @@ The manifest format stays at `schema_version = 1`.
 This document proposes the distributed architecture. For the current
 shared-filesystem deployment, see [Self-hosting Fiber](self-hosting.md).
 
+## Cloudflare's distribution model
+
+Cloudflare separates Worker versions from deployments. A version captures
+the code and configuration. A deployment selects the serving version or
+traffic split. The deployment config propagates across locations, which can
+temporarily serve different versions. [Workers versions and deployments](https://developers.cloudflare.com/workers/versions-and-deployments/) · [Version skew](https://developers.cloudflare.com/workers/versions-and-deployments/version-skew/)
+
+Cloudflare has documented using Quicksilver to distribute customer Worker
+code and configuration. Quicksilver asynchronously replicates updates through
+a tree, with replicas and local caches in its v2 architecture. Cloudflare's
+internal Workers write-up also describes publishing an artifact and deploying
+it by updating a reference in a global configuration store. These sources
+describe distribution and local serving. The exact Workers control-plane wire
+protocol is undocumented in them. [Worker code distribution](https://blog.cloudflare.com/details-of-the-cloudflare-outage-on-july-2-2019/) · [Quicksilver v2](https://blog.cloudflare.com/quicksilver-v2-evolution-of-a-globally-distributed-key-value-store-part-1/) · [Internal Worker tooling and routing](https://blog.cloudflare.com/building-cloudflare-on-cloudflare/#tooling-and-routing)
+
 ## Service boundaries
 
 | Component | Responsibility |
 | --- | --- |
-| Control plane | Serves the dashboard and management API, authenticates users and automation, stores releases and deployment history, assigns namespaces to nodes, and tracks desired and observed state. |
+| Control plane | Serves the dashboard and management API, authenticates users and automation, assigns namespaces to nodes, and streams durable assignment and route changes from shared metadata. |
 | `fiberd` | Reconciles its assigned namespaces, retrieves and prepares releases, runs migrations against the workflow databases it owns, keeps the active release serving, and reports results. |
 | Ingress gateway | Routes application HTTP requests from the published route table. It uses a locally cached table so application traffic can continue during a control-plane outage. |
 | Release storage | Stores immutable, content-addressed bundles. Nodes keep a verified local copy of their activated release so they can restart during an outage. |
@@ -27,16 +42,20 @@ shared-filesystem deployment, see [Self-hosting Fiber](self-hosting.md).
 flowchart LR
     Dashboard[Browser dashboard] -->|HTTPS management| Control[Control plane]
     CLI[Fiber CLI and CI] -->|HTTPS management| Control
-    Node[fiberd runtime node] -->|Outbound HTTPS sync and status| Control
+    Node[fiberd runtime node] <-->|Assignments and status stream| Control
+    Control <-->|Metadata and change feeds| Metadata[(PostgreSQL)]
     Control -->|Store bundles| Artifacts[Release storage]
     Node -->|Fetch assigned bundles| Artifacts
-    Gateway[Ingress gateway] -->|Watch published routes| Control
+    Gateway[Ingress gateway] <-->|Route stream and acknowledgements| Control
     Client[Application clients] -->|HTTP requests| Gateway
     Gateway -->|Workflow requests| Node
 ```
 
-Runtime nodes initiate management connections. The gateway reaches runtime
-listeners over a separate private network path for application traffic.
+Runtime nodes and gateways initiate their control connections to any
+control-plane replica. The gateway reaches runtime listeners over a separate
+private network path for application traffic. Use this service boundary
+from the first deployment. A single-host profile can run the same components
+on one machine.
 
 Use PostgreSQL for distributed control-plane metadata such as users, API
 keys, node assignments, desired generations, and reported outcomes. Use
@@ -46,35 +65,50 @@ track its outcome while the owning node opens the workflow's SQLite files.
 
 ## How the control plane talks to `fiberd`
 
-Use an **outbound HTTPS reconciler built into `fiberd`**. Each node enrolls
-with a one-time credential, gets its own revocable credential, and
+Use a **persistent bidirectional gRPC stream over TLS** built into
+`fiberd`. The control plane pushes assignment changes over the stream, and
+the node reports its state over the same connection. gRPC supports
+independent message streams in both directions. [gRPC streaming concepts](https://grpc.io/docs/what-is-grpc/core-concepts/#bidirectional-streaming-rpc)
+
+Each node enrolls with a one-time credential, gets its own revocable credential, and
 authenticates separately from dashboard users and CLI API keys. The control
 plane authorizes a node to read its assignments, download their artifacts,
 and report observations for those assignments. Management keys stay scoped
 to the caller's namespaces and actions. Operator and automation actions go
 into the deployment audit trail.
 
-Start with long polling. The server holds the node's sync request until its
-assignments change or a short timeout expires. The client reconnects with
-bounded backoff and jitter when the server is unavailable. A later watch
-transport can reuse the same state model if fleet size warrants it.
+PostgreSQL is the source of truth for each feed. A transaction writes the
+desired state or routing update and the corresponding change record
+together. Serialize revision allocation with the write for each feed so
+a consumer never skips a change that commits late. A reconnecting consumer
+can replay changes from any replica. The service may use notifications to wake
+stream writers. Replay reads the durable records. Release bundles travel
+through object storage.
 
 | Proposed runtime API | Purpose |
 | --- | --- |
 | `POST /runtime/v1/enroll` | Exchange a one-time enrollment credential for a node identity and credential. |
-| `GET /runtime/v1/assignments?after=<revision>` | Read the node's current desired assignments or long-poll for a newer revision. |
-| `POST /runtime/v1/observations` | Report heartbeat, capacity, readiness, and migration or activation progress. |
+| Runtime `Connect` stream | Send assignment snapshots and changes. Receive applied cursors, heartbeats, and migration or activation observations. |
+| Gateway `Connect` stream | Send route table snapshots and changes. Receive installed route revisions. |
 
-On startup and after a sync gap, the node can fetch a full assignment
-snapshot. The sync revision is a cursor for the node's assignment feed.
-Each assignment has a separate, monotonically increasing deployment
-generation for its namespace. It includes the namespace, target node,
+On connect, the client presents its last stored feed cursor. The server
+replays subsequent changes. If the client has no cursor or falls behind
+retention, the server sends a consistent snapshot with its revision and
+continues streaming from that point. Slow consumers reconnect and resume
+instead of accumulating unbounded buffers. On disconnection, clients
+reconnect with backoff and jitter and continue serving their cached state.
+
+The feed cursor tracks delivery. Each assignment independently carries a
+monotonically increasing deployment generation for its namespace. It
+includes the namespace, target node,
 ownership epoch, desired release ID, and authorized access to that
 bundle. The ownership epoch identifies the node's current authority over
 the namespace and changes when ownership transfers.
 
-An observation identifies the node, process session, namespace, ownership
-epoch, and generation. A new process session invalidates delayed status
+Advancing the feed cursor means the node has durably recorded the desired
+assignment. Activation has its own observation, sent after the runtime
+switch. An observation identifies the node, process session, namespace,
+ownership epoch, and generation. A new process session invalidates delayed status
 from the previous process. The control plane accepts duplicate observations
 idempotently and rejects observations that would overwrite a newer assignment
 or regress its recorded outcome. Nodes persist their last successful release
@@ -103,9 +137,9 @@ restart without relying on delivery of a one-shot deploy command.
    can finish on their original runtime. The node records the active
    generation locally and reports it to the control plane.
 5. The control plane publishes the new routes after the node reports
-   activation. The gateway watches the route table independently from the
-   management UI. The CLI's wait operation reports success after the
-   assigned node activates and the ingress gateways serving the deployment
+   activation. It streams the route revision to the gateways. The CLI's
+   wait operation reports success after the assigned node activates and
+   the ingress gateways serving the deployment
    confirm the new routing revision. The dashboard distinguishes a node
    that has activated from a deployment that still needs a routing update.
 
@@ -160,27 +194,26 @@ or replicating each resource and enforcing exclusive write ownership.
 Multiple HTTP replicas also need a defined state-access model. An extra
 HTTP replica alone cannot provide safe access to node-local workflow state.
 
-## Implementation order
+## First implementation milestone
 
-1. **Management API and dashboard.** Extract bundle validation and deployment
-   orchestration from the local CLI. Add user access, API keys, releases,
-   plan, deploy, status, and history. The CLI keeps building or collecting
-   WASM locally and submits the bundle over HTTPS.
-2. **One managed runtime node.** Add enrollment, assignment sync, verified
-   downloads, durable local activation, and observations. Reuse the existing
-   in-process handoff. Ship this configuration as a single-host installation
-   with separate management and workflow endpoints.
-3. **Multiple pinned nodes.** Add placement, a gateway route table, and node
-   outage and recovery status. Demonstrate two nodes, separate namespaces, a
-   release update with the same daemon PIDs, and continued service on the
-   healthy node when the other disconnects.
-4. **Replication and recovery.** Design state movement, durable job and
-   event ownership, fencing, and multi-replica routing before enabling
-   automatic failover or percentage-based rollouts.
+The first end-to-end implementation runs two control-plane replicas, two
+`fiberd` nodes with separate state directories, and an ingress gateway.
+The replicas share PostgreSQL and object storage. Every deployment uses the
+management API, explicit namespace placement, the runtime stream, and the
+gateway route feed. The CLI submits the bundle over HTTPS. The daemon's
+existing in-process release handoff handles activation on the assigned node.
 
-Before claiming distributed hosting is ready, exercise lost acknowledgements,
-duplicate apply requests, node restarts during migrations and activation,
-gateway reconnects, and control-plane outages while both nodes are handling
-traffic. Verify that no second node starts queue or cron processing for an
-unreachable owner and that activating one namespace leaves unrelated
-namespaces and their routes intact.
+Build the vertical slice around bundle upload, deployment, assignment delivery,
+node activation, gateway publication, and status in the CLI and dashboard.
+Test reconnecting to a different control-plane replica and recovering from
+an expired cursor. Exercise lost acknowledgements, duplicate applies, node
+restarts during migration and activation, gateway reconnects, and a full
+control-plane outage with both nodes serving requests. Updating one
+namespace must leave unrelated namespaces and their routes serving. An
+unreachable owner must never cause another node to start its background work.
+
+Design placement and ownership as distributed records from the start.
+The first milestone distributes namespaces across nodes with a single
+active owner per stateful namespace. Automatic failover and multiple
+simultaneous replicas of a stateful namespace require a separate
+storage and fencing design.
