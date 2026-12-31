@@ -29,6 +29,10 @@ adds a directory reference for deployment-time workflow SQL.
 descriptions, workflow display names, environment overrides, and runtime limits.
 [`0012_deployments.sql`](migrations/0012_deployments.sql) records immutable
 release snapshots, the desired release, and the daemon's last activation result.
+[`0013_release_outcomes.sql`](migrations/0013_release_outcomes.sql) adds a durable
+outcome and recorded error for each release. The migration backfills only the
+current desired and serving releases from a version 12 registry; older releases
+have no recorded outcome and remain unknown.
 Display names can change,
 and routes and resource scope use the stable ID. Each deployment
 records its revision and provisioned component, working directory, and
@@ -42,6 +46,11 @@ Apply any missing migrations in order before updating an existing master
 database. The registry loader reads version 7 and version 8 snapshots with
 logging enabled. Version 7 also uses the default queue concurrency of one.
 Registry versions 7 through 10 use daemon defaults for the new workflow settings.
+A version 12 registry has no per-release outcomes; `fiber deploy history` derives
+the current desired and serving outcomes until the next apply migrates it. The
+daemon can still start and record its status against a version 12 registry.
+When upgrading an existing deployment, start the new `fiberd` before running
+`apply` with the new CLI so the daemon can read the new release snapshots.
 
 A deployment tool can use `fiber_manifest::Project::load` to read the same
 `schema_version = 1` format as `fiber dev`. Resolve the artifact and runtime
@@ -66,13 +75,25 @@ their current invocations before handoff. Other namespaces keep processing
 background work. The HTTP listener stays open and in-flight requests keep
 their original snapshot. Incoming requests use the new snapshot after
 activation. The daemon records the serving release or the activation error in
-`master.sqlite`. On startup it can activate a pending release immediately
-and falls back to the last serving snapshot if the candidate fails.
+`master.sqlite`. On registries with release outcomes, it stores the outcome
+atomically with the status pointer; on a version 12 registry it records the
+status so the next apply can migrate and backfill it. On startup it can
+activate a pending release immediately and falls back to the last serving
+snapshot if the candidate fails.
 
 The deployment writer and daemon each take a local lock. Run one daemon per
 registry. Deployment status is available through `fiber deploy status`,
 including for namespaces with logs disabled. The serving field records the
-last successful activation.
+last successful activation. `fiber deploy history --database <master.sqlite>
+[--namespace <id>]` reads recent releases newest first, with release ID,
+namespace, publication time, and activation outcome. Outcomes are `pending`,
+`activated`, `failed` with the recorded error, or `unknown` when an older
+release has no recorded outcome. `activated` records that the daemon activated
+the release at some point. Each release snapshot carries forward the other
+namespaces, and later releases can replace the namespace changed by that release.
+History is read-only, shows at most the latest 20 matching releases, and works
+with version 12 or older pre-managed registries before the next apply migrates
+them.
 
 ```text
 <data-directory>/
@@ -156,6 +177,7 @@ sqlite3 -bail "$db" < crates/fiberd/migrations/0009_disable_logs.sql
 sqlite3 -bail "$db" < crates/fiberd/migrations/0010_workflow_sqlite_migrations.sql
 sqlite3 -bail "$db" < crates/fiberd/migrations/0011_workflow_settings.sql
 sqlite3 -bail "$db" < crates/fiberd/migrations/0012_deployments.sql
+sqlite3 -bail "$db" < crates/fiberd/migrations/0013_release_outcomes.sql
 sqlite3 -bail "$db" < crates/fiberd/tests/fixtures/deployed_http.sql
 sqlite3 -bail "$db" <<SQL
 UPDATE workflows

@@ -278,6 +278,22 @@ running and whether the release is pending, active, or failed.
 fiber deploy status --database ./fiber-data/master.sqlite
 ```
 
+Use `history` to see recent releases newest first without changing the
+registry. Each row shows the release ID, namespace, publication time, and
+activation outcome. Pass `--namespace` to filter by namespace. The command
+shows the latest 20 matching releases.
+
+```sh
+fiber deploy history --database ./fiber-data/master.sqlite --namespace reports
+```
+
+Outcomes are `pending`, `activated`, `failed: <error>`, or `unknown`.
+`activated` means the daemon activated that release at some point. Failed
+outcomes remain in history after a later release succeeds. For version 12
+registries, Fiber can recover the outcomes of the current desired and serving
+releases. Earlier outcomes appear as `unknown`, and registries that predate
+managed releases report an empty history.
+
 With the daemon running, use `apply --wait` to wait for activation and get a
 nonzero exit code if the daemon rejects the release or activation times out.
 The first `apply` can run before the daemon starts. From the namespace directory,

@@ -1,7 +1,7 @@
-use std::{path::Path, process::Command};
+use std::{path::Path, process::Command, time::Duration};
 
-use fiberd::{HttpRegistry, migrate_master_database};
-use rusqlite::{Connection, ErrorCode};
+use fiberd::{HttpRegistry, migrate_master_database, serve_deployments};
+use rusqlite::{Connection, ErrorCode, params};
 use tempdir::TempDir;
 
 const SCHEMA: &str = include_str!("../migrations/0001_http_registry.sql");
@@ -295,4 +295,81 @@ async fn rejects_an_uninitialized_master_database() {
         .err()
         .expect("uninitialized database should fail to load");
     assert!(format!("{error:#}").contains("Unsupported master database schema version 0"));
+}
+
+#[tokio::test]
+async fn daemon_starts_on_v12_registry_and_records_status_before_migration() {
+    let dir = TempDir::new("fiberd_v12_daemon").unwrap();
+    let master = dir.path().join("master.sqlite");
+    let connection = Connection::open(&master).unwrap();
+    migrate_master_database(&connection).unwrap();
+    let registry_path = master.canonicalize().unwrap();
+    connection
+        .execute_batch(
+            "ALTER TABLE deployment_releases DROP COLUMN activation_error;
+             ALTER TABLE deployment_releases DROP COLUMN activation_outcome;
+             PRAGMA user_version = 12;",
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO deployment_releases (id, namespace_id, registry_path)
+             VALUES ('legacy-release', 'alpha', ?1)",
+            params![registry_path.to_str().unwrap()],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "UPDATE deployment_status SET desired_id = 'legacy-release'",
+            [],
+        )
+        .unwrap();
+    drop(connection);
+
+    let (shutdown, stopped) = tokio::sync::oneshot::channel();
+    let daemon_master = master.clone();
+    let task = tokio::spawn(async move {
+        serve_deployments(&daemon_master, "127.0.0.1:0".parse().unwrap(), async {
+            let _ = stopped.await;
+        })
+        .await
+    });
+    let status = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let status = fiberd::deployment::status(&master).unwrap();
+            if status
+                .serving
+                .as_ref()
+                .is_some_and(|release| release.id == "legacy-release")
+            {
+                break status;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("daemon did not record its version 12 activation status");
+    assert_eq!(status.desired.unwrap().id, "legacy-release");
+    assert!(status.activation_error.is_none());
+    shutdown.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+
+    let connection = Connection::open(&master).unwrap();
+    let version: i64 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 12);
+    let outcomes: i64 = connection
+        .query_row(
+            "SELECT count(*) FROM pragma_table_info('deployment_releases')
+             WHERE name IN ('activation_outcome', 'activation_error')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(outcomes, 0);
 }

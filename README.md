@@ -46,7 +46,8 @@ the [Rust SDK quickstart](crates/fiber-sdk/README.md#write-a-workflow) for a
 standalone workflow.
 
 Use [`fiber deploy plan` and `fiber deploy apply`](crates/fiber-cli/README.md#deploy-a-namespace)
-to publish prebuilt workflows to a standalone `fiberd`.
+to publish prebuilt workflows to a standalone `fiberd`, and `fiber deploy
+history` to inspect recent releases and their activation outcomes.
 
 ## Crates
 

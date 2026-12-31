@@ -10,7 +10,7 @@ use fiber_manifest::{Permissions, Project, Trigger};
 use fiber_runtime::WorkflowRuntime;
 use fiberd::{
     Registry, Workflow,
-    deployment::{self, DeploymentStatus, Release},
+    deployment::{self, ActivationOutcome, DeploymentStatus, Release},
     migrate_master_database, migrate_namespace_databases,
 };
 use rusqlite::{Connection, OpenFlags};
@@ -23,22 +23,27 @@ use crate::registry_writer::{
 pub(crate) const USAGE: &str = "Usage: fiber deploy plan [project] --database <master.sqlite> [--allow <resources>]\n\
                                 \x20      fiber deploy apply [project] --database <master.sqlite> [--allow <resources>] [--wait]\n\
                                 \x20      fiber deploy status --database <master.sqlite>\n\
+                                \x20      fiber deploy history --database <master.sqlite> [--namespace <id>]\n\
                                 \n\
                                 plan    Validate the release and show pending SQLite migrations.\n\
                                 apply   Apply migrations and publish a release for fiberd.\n\
                                 status  Show the daemon and activation state.\n\
+                                history Show recent releases and their activation outcomes.\n\
                                 \n\
                                 [project]            Namespace directory, defaults to the current directory.\n\
                                 --allow <resources>  Comma-separated grants: sqlite, kv, queue, events.\n\
-                                --wait               Require a running daemon and wait up to 3 minutes for activation.";
+                                --wait               Require a running daemon and wait up to 3 minutes for activation.\n\
+                                --namespace <id>     Show releases for only this namespace (history).";
 
 const ACTIVATION_TIMEOUT: Duration = Duration::from_secs(180);
+const HISTORY_LIMIT: usize = 20;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Plan,
     Apply,
     Status,
+    History,
 }
 
 #[derive(Default)]
@@ -46,6 +51,7 @@ struct Options<'a> {
     project: Option<&'a str>,
     database: Option<&'a str>,
     resources: Option<&'a str>,
+    namespace: Option<&'a str>,
     wait: bool,
 }
 
@@ -63,7 +69,8 @@ impl<'a> Options<'a> {
             };
             let field = match flag {
                 "--database" => &mut options.database,
-                "--allow" if mode != Mode::Status => &mut options.resources,
+                "--namespace" if mode == Mode::History => &mut options.namespace,
+                "--allow" if matches!(mode, Mode::Plan | Mode::Apply) => &mut options.resources,
                 "--wait" if mode == Mode::Apply && inline.is_none() => {
                     ensure!(!options.wait, "Pass --wait only once");
                     options.wait = true;
@@ -73,7 +80,15 @@ impl<'a> Options<'a> {
                     bail!("Unexpected option '{argument}'. See fiber deploy --help")
                 }
                 _ => {
-                    ensure!(mode != Mode::Status, "status takes no project directory");
+                    ensure!(
+                        matches!(mode, Mode::Plan | Mode::Apply),
+                        "{} takes no project directory",
+                        match mode {
+                            Mode::Status => "status",
+                            Mode::History => "history",
+                            Mode::Plan | Mode::Apply => unreachable!(),
+                        }
+                    );
                     ensure!(options.project.is_none(), "Pass only one project directory");
                     options.project = Some(argument);
                     continue;
@@ -96,6 +111,7 @@ pub(crate) async fn run(arguments: &[&str]) -> Result<()> {
         ["plan", rest @ ..] => (Mode::Plan, rest),
         ["apply", rest @ ..] => (Mode::Apply, rest),
         ["status", rest @ ..] => (Mode::Status, rest),
+        ["history", rest @ ..] => (Mode::History, rest),
         _ => bail!("{USAGE}"),
     };
     if arguments.contains(&"--help") || arguments.contains(&"-h") {
@@ -109,6 +125,9 @@ pub(crate) async fn run(arguments: &[&str]) -> Result<()> {
     let master = master_path(Path::new(database))?;
     if mode == Mode::Status {
         return show_status(&master);
+    }
+    if mode == Mode::History {
+        return show_history(&master, options.namespace);
     }
     let allowed = options
         .resources
@@ -537,6 +556,60 @@ fn show_status(master: &Path) -> Result<()> {
     }
     if let Some(error) = status.activation_error {
         println!("Activation error: {error}");
+    }
+    Ok(())
+}
+
+fn show_history(master: &Path, namespace: Option<&str>) -> Result<()> {
+    if !master.try_exists()? {
+        println!(
+            "No registry at '{}'. Run fiber deploy apply to create it.",
+            master.display()
+        );
+        return Ok(());
+    }
+    let mut releases =
+        deployment::history(master, namespace, HISTORY_LIMIT + 1).with_context(|| {
+            format!(
+                "Could not read deployment history from '{}'",
+                master.display()
+            )
+        })?;
+    let truncated = releases.len() > HISTORY_LIMIT;
+    releases.truncate(HISTORY_LIMIT);
+    if releases.is_empty() {
+        match namespace {
+            Some(namespace) => println!("No releases recorded for namespace '{namespace}'."),
+            None => println!(
+                "No deployment releases recorded in '{}'. Run fiber deploy apply to publish a release.",
+                master.display()
+            ),
+        }
+        return Ok(());
+    }
+    println!("Release ID  Namespace  Published  Outcome");
+    for release in releases {
+        let outcome = match release.outcome {
+            ActivationOutcome::Pending => "pending".to_owned(),
+            ActivationOutcome::Activated => "activated".to_owned(),
+            ActivationOutcome::Failed(error) if error.is_empty() => "failed".to_owned(),
+            ActivationOutcome::Failed(error) => format!("failed: {error}"),
+            ActivationOutcome::Unknown => "unknown".to_owned(),
+        };
+        println!(
+            "{}  {}  {}  {}",
+            release.id, release.namespace_id, release.created_at, outcome
+        );
+    }
+    if truncated {
+        match namespace {
+            Some(namespace) => {
+                println!("Showing the latest {HISTORY_LIMIT} releases for namespace '{namespace}'.")
+            }
+            None => println!(
+                "Showing the latest {HISTORY_LIMIT} releases; use --namespace <id> to filter."
+            ),
+        }
     }
     Ok(())
 }
