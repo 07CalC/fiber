@@ -1,0 +1,19 @@
+[package]
+name = "fiber-deploy"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow.workspace = true
+base64 = "0.22"
+fiber-manifest.workspace = true
+fiber-runtime.workspace = true
+fiber-sqlite.workspace = true
+fiberd = { path = "../fiberd" }
+rusqlite.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tokio = { workspace = true, features = ["rt"] }
+toml = "1"
+uuid = "1"

@@ -49,8 +49,11 @@ Use [`fiber deploy plan` and `fiber deploy apply`](crates/fiber-cli/README.md#de
 to publish prebuilt workflows to a standalone `fiberd`, and `fiber deploy
 history` to inspect recent releases and their activation outcomes.
 
-For a single Linux host with systemd, see the
-[self-hosting guide](docs/self-hosting.md).
+To deploy over HTTP and manage releases in the dashboard, see the
+[control-plane hosting guide](docs/managed-hosting.md). The
+[standalone hosting guide](docs/self-hosting.md) covers running `fiberd`
+directly. See the [control-plane design](docs/control-plane.md) for the
+embedded runtime and deployment lifecycle.
 
 ## Crates
 

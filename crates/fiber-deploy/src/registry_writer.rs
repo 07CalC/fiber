@@ -8,18 +8,18 @@ use anyhow::{Context, Result, ensure};
 use fiber_manifest::{Project, Trigger, WorkflowManifest};
 use rusqlite::{Connection, OpenFlags, Transaction, params};
 
-pub(crate) const CREATE_DATABASE: OpenFlags = OpenFlags::SQLITE_OPEN_CREATE
+pub const CREATE_DATABASE: OpenFlags = OpenFlags::SQLITE_OPEN_CREATE
     .union(OpenFlags::SQLITE_OPEN_READ_WRITE)
     .union(OpenFlags::SQLITE_OPEN_NOFOLLOW);
 
-pub(crate) struct WorkflowFiles {
+pub struct WorkflowFiles {
     pub component: PathBuf,
     pub migrations: Option<PathBuf>,
     pub working_directory: PathBuf,
     pub database: PathBuf,
 }
 
-pub(crate) fn write_namespace(
+pub fn write_namespace(
     transaction: &Transaction<'_>,
     project: &Project,
     dev: bool,
@@ -110,13 +110,13 @@ fn write_workflow(
     Ok(())
 }
 
-pub(crate) fn provision_database(path: &Path) -> Result<()> {
+pub fn provision_database(path: &Path) -> Result<()> {
     Connection::open_with_flags(path, CREATE_DATABASE)
         .with_context(|| format!("Could not initialize '{}'", path.display()))?;
     Ok(())
 }
 
-pub(crate) fn ensure_directory(path: &Path) -> Result<()> {
+pub fn ensure_directory(path: &Path) -> Result<()> {
     match fs::create_dir(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == ErrorKind::AlreadyExists => {

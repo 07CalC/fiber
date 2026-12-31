@@ -313,6 +313,14 @@ impl Service {
         &self.logger
     }
 
+    pub(crate) fn install_logger(&mut self, logger: Logger) {
+        self.logger = if self.registry.logs_disabled() {
+            Logger::disabled()
+        } else {
+            logger
+        };
+    }
+
     pub(crate) async fn handle(&self, request: Request<RequestBody>) -> Response<Bytes> {
         let Some(route) = self.registry.resolve(request.uri().path()) else {
             Self::log_http_rejection(
