@@ -94,7 +94,7 @@ impl EventSubscriber {
         mut config: WorkflowExecutionConfig,
         capacity: &Semaphore,
         logger: &Logger,
-        drain: watch::Receiver<bool>,
+        mut drain: watch::Receiver<bool>,
     ) {
         config.wasi.limits.timeout = Some(
             self.workflow
@@ -103,7 +103,11 @@ impl EventSubscriber {
                 .min(BACKGROUND_TIMEOUT_MS),
         );
         while !*drain.borrow() {
-            let Ok(permit) = capacity.acquire().await else {
+            let Ok(permit) = (tokio::select! {
+                biased;
+                _ = drain.wait_for(|stopping| *stopping) => return,
+                permit = capacity.acquire() => permit,
+            }) else {
                 return;
             };
             if *drain.borrow() {

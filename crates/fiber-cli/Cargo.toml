@@ -17,8 +17,8 @@ fiber-sqlite.workspace = true
 fiberd = { path = "../fiberd" }
 rusqlite.workspace = true
 tempfile = "3"
-tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal"] }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "time"] }
 
 [dev-dependencies]
 tempdir.workspace = true
-tokio = { workspace = true, features = ["io-util", "process", "time"] }
+tokio = { workspace = true, features = ["io-util", "process"] }

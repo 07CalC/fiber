@@ -92,7 +92,7 @@ impl QueueConsumer {
             biased;
             _ = shutdown.wait_for(|_| false) => {},
             () = async {
-                self.dispatch(runtime, &config, capacity, logger, &mut workers, &drain).await;
+                self.dispatch(runtime, &config, capacity, logger, &mut workers, drain).await;
                 while let Some(result) = workers.join_next().await {
                     self.report_worker_result(logger, result).await;
                 }
@@ -108,7 +108,7 @@ impl QueueConsumer {
         capacity: &Arc<Semaphore>,
         logger: &Logger,
         workers: &mut JoinSet<()>,
-        drain: &watch::Receiver<bool>,
+        mut drain: watch::Receiver<bool>,
     ) {
         while !*drain.borrow() {
             while let Some(result) = workers.try_join_next() {
@@ -123,7 +123,11 @@ impl QueueConsumer {
 
             // Only claim a job when both this subscription and the service have
             // capacity to run it, so it does not wait out its lease in memory.
-            let Ok(permit) = Arc::clone(capacity).acquire_owned().await else {
+            let Ok(permit) = (tokio::select! {
+                biased;
+                _ = drain.wait_for(|stopping| *stopping) => return,
+                permit = Arc::clone(capacity).acquire_owned() => permit,
+            }) else {
                 return;
             };
             if *drain.borrow() {

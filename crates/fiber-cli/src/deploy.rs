@@ -2,6 +2,7 @@ use std::{
     collections::BTreeMap,
     fs::{self, OpenOptions},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -13,45 +14,118 @@ use fiberd::{
     migrate_master_database, migrate_namespace_databases,
 };
 use rusqlite::{Connection, OpenFlags};
-use tokio::task::spawn_blocking;
+use tokio::{task::spawn_blocking, time};
 
 use crate::registry_writer::{
     CREATE_DATABASE, WorkflowFiles, ensure_directory, provision_database, write_namespace,
 };
 
-pub(crate) const USAGE: &str = "Usage: fiber deploy <plan|apply> <project> --database <master.sqlite> [--allow sqlite,kv,queue,events]\n\
-                                \x20      fiber deploy status --database <master.sqlite>";
+pub(crate) const USAGE: &str = "Usage: fiber deploy plan [project] --database <master.sqlite> [--allow <resources>]\n\
+                                \x20      fiber deploy apply [project] --database <master.sqlite> [--allow <resources>] [--wait]\n\
+                                \x20      fiber deploy status --database <master.sqlite>\n\
+                                \n\
+                                plan    Validate the release and show pending SQLite migrations.\n\
+                                apply   Apply migrations and publish a release for fiberd.\n\
+                                status  Show the daemon and activation state.\n\
+                                \n\
+                                [project]            Namespace directory, defaults to the current directory.\n\
+                                --allow <resources>  Comma-separated grants: sqlite, kv, queue, events.\n\
+                                --wait               Require a running daemon and wait up to 3 minutes for activation.";
+
+const ACTIVATION_TIMEOUT: Duration = Duration::from_secs(180);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Plan,
+    Apply,
+    Status,
+}
+
+#[derive(Default)]
+struct Options<'a> {
+    project: Option<&'a str>,
+    database: Option<&'a str>,
+    resources: Option<&'a str>,
+    wait: bool,
+}
+
+impl<'a> Options<'a> {
+    fn parse(mode: Mode, arguments: &[&'a str]) -> Result<Self> {
+        let mut options = Self::default();
+        let mut arguments = arguments.iter().copied();
+        while let Some(argument) = arguments.next() {
+            let (flag, inline) = if argument.starts_with("--") {
+                argument
+                    .split_once('=')
+                    .map_or((argument, None), |(key, value)| (key, Some(value)))
+            } else {
+                (argument, None)
+            };
+            let field = match flag {
+                "--database" => &mut options.database,
+                "--allow" if mode != Mode::Status => &mut options.resources,
+                "--wait" if mode == Mode::Apply && inline.is_none() => {
+                    ensure!(!options.wait, "Pass --wait only once");
+                    options.wait = true;
+                    continue;
+                }
+                _ if argument.starts_with('-') => {
+                    bail!("Unexpected option '{argument}'. See fiber deploy --help")
+                }
+                _ => {
+                    ensure!(mode != Mode::Status, "status takes no project directory");
+                    ensure!(options.project.is_none(), "Pass only one project directory");
+                    options.project = Some(argument);
+                    continue;
+                }
+            };
+            ensure!(field.is_none(), "Pass {flag} only once");
+            *field = Some(
+                inline
+                    .or_else(|| arguments.next().filter(|value| !value.starts_with('-')))
+                    .filter(|value| !value.is_empty())
+                    .with_context(|| format!("Missing value for {flag}"))?,
+            );
+        }
+        Ok(options)
+    }
+}
 
 pub(crate) async fn run(arguments: &[&str]) -> Result<()> {
-    match arguments {
-        ["status", "--database", database] => show_status(deployment::status(Path::new(database))?),
-        [
-            mode @ ("plan" | "apply"),
-            project,
-            "--database",
-            database,
-            options @ ..,
-        ] => {
-            let allowed = match options {
-                [] => Permissions::default(),
-                ["--allow", resources] => parse_resources(resources)?,
-                _ => bail!("{USAGE}"),
-            };
-            let master = master_path(Path::new(database))?;
-            let mut project = Project::load(Path::new(project))?;
-            ensure!(project.is_namespace, "Deploy from a namespace manifest");
-            for workflow in &mut project.workflows {
-                check_resources(&workflow.id, &workflow.permissions, &allowed)?;
-                workflow.resolve_component()?;
-            }
-            if *mode == "plan" {
-                let plan = Plan::load(project, &master).await?;
-                spawn_blocking(move || plan.preview(&master)).await??;
-            } else {
-                apply(project, &master).await?;
-            }
-        }
+    let (mode, arguments) = match arguments {
+        ["plan", rest @ ..] => (Mode::Plan, rest),
+        ["apply", rest @ ..] => (Mode::Apply, rest),
+        ["status", rest @ ..] => (Mode::Status, rest),
         _ => bail!("{USAGE}"),
+    };
+    if arguments.contains(&"--help") || arguments.contains(&"-h") {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let options = Options::parse(mode, arguments)?;
+    let database = options
+        .database
+        .context("Pass --database <master.sqlite>")?;
+    let master = master_path(Path::new(database))?;
+    if mode == Mode::Status {
+        return show_status(&master);
+    }
+    let allowed = options
+        .resources
+        .map(parse_resources)
+        .transpose()?
+        .unwrap_or_default();
+    let mut project = Project::load(Path::new(options.project.unwrap_or(".")))?;
+    ensure!(project.is_namespace, "Deploy from a namespace manifest");
+    for workflow in &mut project.workflows {
+        check_resources(&workflow.id, &workflow.permissions, &allowed)?;
+        workflow.resolve_component()?;
+    }
+    if mode == Mode::Plan {
+        let plan = Plan::load(project, &master).await?;
+        spawn_blocking(move || plan.preview(&master)).await??;
+    } else {
+        apply(project, &master, options.wait).await?;
     }
     Ok(())
 }
@@ -64,7 +138,7 @@ fn master_path(path: &Path) -> Result<PathBuf> {
     let parent = path.parent().context("Missing registry directory")?;
     Ok(parent
         .canonicalize()
-        .context("Could not locate the master registry directory")?
+        .with_context(|| format!("Create the registry directory '{}' first", parent.display()))?
         .join(filename))
 }
 
@@ -269,19 +343,32 @@ impl Plan {
     }
 }
 
-async fn apply(project: Project, master: &Path) -> Result<()> {
+async fn apply(project: Project, master: &Path, wait: bool) -> Result<()> {
+    if wait {
+        ensure!(
+            deployment::daemon_running(master)?,
+            "Start fiberd with this registry before using --wait. The first deploy can be published without --wait"
+        );
+    }
     let lock = OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
         .open(master.with_extension("deploy.lock"))?;
     lock.try_lock()
-        .context("Another deployment is being prepared for this registry")?;
+        .context("Another deployment is in progress for this registry")?;
     let plan = Plan::load(project, master).await?;
-    ensure!(
-        !plan.status.pending(),
-        "A release is waiting for fiberd to activate it"
-    );
+    if plan.status.pending() {
+        let release = plan
+            .status
+            .desired
+            .as_ref()
+            .context("Missing desired release")?;
+        bail!(
+            "Release {} is awaiting activation. Check fiber deploy status and start fiberd if needed",
+            release.id
+        );
+    }
     let releases = master.with_file_name("releases");
     ensure_directory(&releases)?;
     let directory = tempfile::Builder::new()
@@ -309,6 +396,7 @@ async fn apply(project: Project, master: &Path) -> Result<()> {
     };
     let worker_master = master.to_owned();
     let staged_id = release.id.clone();
+    let namespace = release.namespace_id.clone();
     spawn_blocking(move || {
         let connection = Connection::open_with_flags(&worker_master, CREATE_DATABASE)?;
         migrate_master_database(&connection)?;
@@ -342,7 +430,13 @@ async fn apply(project: Project, master: &Path) -> Result<()> {
         Ok::<_, anyhow::Error>(())
     })
     .await??;
-    println!("Published {staged_id} for activation.");
+    println!("Published {staged_id} for namespace '{namespace}'.");
+    if wait {
+        wait_for_activation(master, &staged_id).await?;
+        println!("Active release: {staged_id}");
+    } else {
+        println!("Check activation with fiber deploy status using the same --database.");
+    }
     Ok(())
 }
 
@@ -388,8 +482,54 @@ fn validate_component(
     result.with_context(|| format!("Cannot prepare workflow '{id}' from '{}'", path.display()))
 }
 
-fn show_status(status: DeploymentStatus) {
-    for (label, release) in [("Desired", status.desired), ("Serving", status.serving)] {
+async fn wait_for_activation(master: &Path, release: &str) -> Result<()> {
+    time::timeout(ACTIVATION_TIMEOUT, async {
+        loop {
+            let status = deployment::status(master)?;
+            if status.serving.is_some_and(|serving| serving.id == release) {
+                return Ok(());
+            }
+            if let Some(error) = status.activation_error {
+                bail!("Release {release} failed to activate: {error}");
+            }
+            ensure!(
+                deployment::daemon_running(master)?,
+                "fiberd stopped while release {release} was pending. Restart fiberd to resume activation"
+            );
+            time::sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await
+    .with_context(|| format!(
+        "Timed out waiting for {release}. The release is published. Check fiber deploy status using the same --database"
+    ))?
+}
+
+fn show_status(master: &Path) -> Result<()> {
+    if !master.try_exists()? {
+        println!(
+            "No registry at '{}'. Run fiber deploy apply to create it.",
+            master.display()
+        );
+        return Ok(());
+    }
+    let status = deployment::status(master)?;
+    let running = deployment::daemon_running(master)?;
+    println!("Daemon: {}", if running { "running" } else { "stopped" });
+    let state = if status.pending() {
+        "pending"
+    } else if status.activation_error.is_some() {
+        "failed"
+    } else if status.serving.is_some() {
+        if running { "active" } else { "last activated" }
+    } else {
+        "no managed release"
+    };
+    println!("Activation: {state}");
+    for (label, release) in [
+        ("Desired", status.desired),
+        ("Last activated", status.serving),
+    ] {
         match release {
             Some(release) => println!("{label}: {} ({})", release.id, release.namespace_id),
             None => println!("{label}: none recorded"),
@@ -398,4 +538,5 @@ fn show_status(status: DeploymentStatus) {
     if let Some(error) = status.activation_error {
         println!("Activation error: {error}");
     }
+    Ok(())
 }

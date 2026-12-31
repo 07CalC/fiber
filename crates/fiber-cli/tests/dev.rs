@@ -29,6 +29,12 @@ async fn deploy_adopts_releases_on_the_same_listener_and_drains_queue_workers() 
     let project = root.join("project");
     fs::create_dir(&project).unwrap();
     let (_, worker) = reports_project(&project);
+    let queue_limit = fiberd::MAX_QUEUE_CONCURRENCY;
+    fs::write(
+        worker.join("fiber.toml"),
+        format!("{REPORT_WORKER}\nconcurrency = {queue_limit}\n"),
+    )
+    .unwrap();
     fs::copy(
         guest_component("queue_concurrency.wasm"),
         worker.join("queue_workflow.wasm"),
@@ -78,9 +84,58 @@ migrations = "migrations"
         (200, "1\n".into())
     );
 
+    let other = root.join("other");
+    let (other_producer, _) = reports_project(&other);
+    fs::write(
+        other.join("fiber.toml"),
+        REPORTS.replace("id = \"reports\"", "id = \"other\""),
+    )
+    .unwrap();
+    fs::write(
+        other_producer.join("fiber.toml"),
+        SUBMIT_REPORT.replace("/reports", "/other"),
+    )
+    .unwrap();
+    let applied = deploy_command(&other, &master, "apply", &["--allow", "queue", "--wait"]).await;
+    assert!(applied.status.success(), "{applied:?}");
+
     let files = root.join("namespaces/reports/workflows/report-worker/files");
-    let before = submit_report(daemon.address, "old revision").await;
-    assert_eq!(report_output(&files, &before).await, "started");
+    let mut jobs = Vec::new();
+    for _ in 0..queue_limit {
+        jobs.push(submit_report(daemon.address, "old revision").await);
+    }
+    for job in &jobs {
+        assert_eq!(report_output(&files, job).await, "started");
+    }
+    fs::write(
+        other_producer.join("fiber.toml"),
+        SUBMIT_REPORT.replace("/reports", "/other-v2"),
+    )
+    .unwrap();
+    let applied = timeout(
+        Duration::from_secs(20),
+        Command::new(env!("CARGO_BIN_EXE_fiber"))
+            .current_dir(&other)
+            .args(["deploy", "apply", "--wait", "--allow=queue", "--database"])
+            .arg(&master)
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .expect("the unrelated namespace should activate while reports holds all queue slots")
+    .unwrap();
+    assert!(applied.status.success(), "{applied:?}");
+    let other_release = fiberd::deployment::status(&master)
+        .unwrap()
+        .serving
+        .unwrap();
+    assert_eq!(other_release.namespace_id, "other");
+    assert!(
+        String::from_utf8_lossy(&applied.stdout)
+            .contains(&format!("Active release: {}", other_release.id))
+    );
+    assert_eq!(request(daemon.address, "POST", "/other", "").await.0, 404);
+
     fs::copy(
         guest_component("queue_workflow.wasm"),
         worker.join("queue_workflow.wasm"),
@@ -101,9 +156,8 @@ migrations = "migrations"
     assert!(applied.status.success(), "{applied:?}");
     let status = fiberd::deployment::status(&master).unwrap();
     let second = status.desired.unwrap();
-    assert_eq!(status.serving.unwrap().id, first.id);
+    assert_eq!(status.serving.unwrap().id, other_release.id);
     assert_eq!(request(daemon.address, "GET", "/count-v2", "").await.0, 404);
-    let after = submit_report(daemon.address, "queued across deployment").await;
     let service_log = root.join("logs/service.jsonl");
     timeout(Duration::from_secs(15), async {
         loop {
@@ -121,7 +175,10 @@ migrations = "migrations"
     })
     .await
     .expect("daemon did not start draining the old release");
-    release_queue_job(&files, &before);
+    let after = submit_report(daemon.address, "queued across deployment").await;
+    for job in &jobs {
+        release_queue_job(&files, job);
+    }
     wait_for_release(&master, &second.id).await;
     assert_eq!(
         request(daemon.address, "GET", "/count-v2", "").await,
@@ -133,7 +190,7 @@ migrations = "migrations"
         "queued across deployment"
     );
     assert!(
-        fiber_queue::inspect_job(&root.join("resources.sqlite"), "reports", &before)
+        fiber_queue::inspect_job(&root.join("resources.sqlite"), "reports", &jobs[0])
             .unwrap()
             .is_none()
     );
@@ -193,6 +250,49 @@ migrations = "migrations"
         (200, "11\n".into())
     );
     daemon.stop().await;
+}
+
+#[tokio::test]
+async fn silent_first_release_activates_without_a_production_log_directory() {
+    let project = TempDir::new("fiber_quiet_release").unwrap();
+    let root = project.path();
+    reports_project(root);
+    fs::write(
+        root.join("fiber.toml"),
+        format!("{REPORTS}\ndisable_logs = true\n"),
+    )
+    .unwrap();
+    let master = root.join("master.sqlite");
+    let applied = deploy_command(root, &master, "apply", &["--allow", "queue"]).await;
+    assert!(applied.status.success(), "{applied:?}");
+    let release = fiberd::deployment::status(&master)
+        .unwrap()
+        .desired
+        .unwrap();
+    let address = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let (shutdown, stopped) = tokio::sync::oneshot::channel();
+    let daemon_master = master.clone();
+    let task = tokio::spawn(async move {
+        fiberd::serve_deployments(&daemon_master, address, async {
+            let _ = stopped.await;
+        })
+        .await
+    });
+    wait_for_release(&master, &release.id).await;
+    let job = submit_report(address, "quiet release").await;
+    let files = root.join("namespaces/reports/workflows/report-worker/files");
+    assert_eq!(report_output(&files, &job).await, "quiet release");
+    TestDaemon {
+        address,
+        shutdown: Some(shutdown),
+        task,
+    }
+    .stop()
+    .await;
+    assert!(!root.join("logs").exists());
 }
 
 async fn deploy_command(project: &Path, master: &Path, command: &str, options: &[&str]) -> Output {

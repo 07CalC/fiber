@@ -46,11 +46,8 @@ pub struct Service {
     runtime: Arc<WorkflowRuntime>,
     components: HashMap<PathBuf, HttpComponent>,
     cron_jobs: Vec<Arc<CronJob>>,
-    cron_capacity: Semaphore,
     queue_consumers: Vec<Arc<QueueConsumer>>,
-    queue_capacity: Arc<Semaphore>,
     event_subscribers: Vec<Arc<EventSubscriber>>,
-    event_capacity: Semaphore,
     event_publishers: HashMap<String, Publisher>,
     kv: Option<Store>,
     queue: Option<QueueStore>,
@@ -167,11 +164,8 @@ impl Service {
                 runtime: Arc::new(runtime),
                 components,
                 cron_jobs,
-                cron_capacity: Semaphore::new(MAX_CRON_RUNS),
                 queue_consumers,
-                queue_capacity: Arc::new(Semaphore::new(MAX_QUEUE_CONCURRENCY)),
                 event_subscribers,
-                event_capacity: Semaphore::new(MAX_EVENT_RUNS),
                 event_publishers,
                 kv,
                 queue,
@@ -201,7 +195,7 @@ impl Service {
             )
             .await;
         let state = Arc::new(self);
-        let background = state.start_background();
+        let background = state.start_background(None, &Arc::new(BackgroundCapacity::new()));
         let result = fiber_http::serve_with_access_filter(
             listener,
             {
@@ -235,66 +229,77 @@ impl Service {
         result.and(state.logger.flush().await)
     }
 
-    pub(crate) fn start_background(self: &Arc<Self>) -> Background {
+    pub(crate) fn start_background_by_namespace(
+        &self,
+        capacity: &Arc<BackgroundCapacity>,
+    ) -> HashMap<String, Background> {
+        let mut groups = HashMap::new();
+        for workflow in self.registry.workflows() {
+            if let Entry::Vacant(entry) = groups.entry(workflow.namespace_id.clone()) {
+                let background = self.start_background(Some(entry.key()), capacity);
+                entry.insert(background);
+            }
+        }
+        groups
+    }
+
+    pub(crate) fn start_background(
+        &self,
+        namespace: Option<&str>,
+        capacity: &Arc<BackgroundCapacity>,
+    ) -> Background {
         let mut background = JoinSet::new();
         let (drain, running) = watch::channel(false);
+        let config = |workflow: &Workflow| {
+            if namespace.is_some_and(|id| id != workflow.namespace_id) {
+                return None;
+            }
+            let owner = self.registry.namespace(&workflow.namespace_id)?;
+            Some(self.execution_config(workflow, owner))
+        };
         for job in &self.cron_jobs {
+            let Some(config) = config(&job.workflow) else {
+                continue;
+            };
+            let logger = self.logger_for(&job.workflow).clone();
             let job = Arc::clone(job);
-            let state = Arc::clone(self);
+            let runtime = Arc::clone(&self.runtime);
+            let capacity = Arc::clone(capacity);
             let drain = running.clone();
             background.spawn(async move {
-                // The namespace was checked when loading this registry snapshot.
-                if let Some(namespace) = state.registry.namespace(&job.workflow.namespace_id) {
-                    let config = state.execution_config(&job.workflow, namespace);
-                    job.run(
-                        &state.runtime,
-                        config,
-                        &state.cron_capacity,
-                        state.logger_for(&job.workflow),
-                        drain,
-                    )
+                job.run(&runtime, config, &capacity.cron, &logger, drain)
                     .await;
-                }
             });
         }
         let mut queue_dispatchers = JoinSet::new();
         for consumer in &self.queue_consumers {
+            let Some(config) = config(&consumer.workflow) else {
+                continue;
+            };
+            let logger = self.logger_for(&consumer.workflow).clone();
             let consumer = Arc::clone(consumer);
-            let state = Arc::clone(self);
+            let runtime = Arc::clone(&self.runtime);
+            let capacity = Arc::clone(capacity);
             let shutdown = running.clone();
             queue_dispatchers.spawn(async move {
-                if let Some(namespace) = state.registry.namespace(&consumer.workflow.namespace_id) {
-                    let config = state.execution_config(&consumer.workflow, namespace);
-                    consumer
-                        .run(
-                            &state.runtime,
-                            config,
-                            &state.queue_capacity,
-                            state.logger_for(&consumer.workflow),
-                            shutdown,
-                        )
-                        .await;
-                }
+                consumer
+                    .run(&runtime, config, &capacity.queue, &logger, shutdown)
+                    .await;
             });
         }
         for subscriber in &self.event_subscribers {
+            let Some(config) = config(&subscriber.workflow) else {
+                continue;
+            };
+            let logger = self.logger_for(&subscriber.workflow).clone();
             let subscriber = Arc::clone(subscriber);
-            let state = Arc::clone(self);
+            let runtime = Arc::clone(&self.runtime);
+            let capacity = Arc::clone(capacity);
             let drain = running.clone();
             background.spawn(async move {
-                if let Some(namespace) = state.registry.namespace(&subscriber.workflow.namespace_id)
-                {
-                    let config = state.execution_config(&subscriber.workflow, namespace);
-                    subscriber
-                        .run(
-                            &state.runtime,
-                            config,
-                            &state.event_capacity,
-                            state.logger_for(&subscriber.workflow),
-                            drain,
-                        )
-                        .await;
-                }
+                subscriber
+                    .run(&runtime, config, &capacity.events, &logger, drain)
+                    .await;
             });
         }
         Background {
@@ -444,6 +449,22 @@ impl Service {
                 .get(&namespace.id)
                 .filter(|_| workflow.events_enabled)
                 .cloned(),
+        }
+    }
+}
+
+pub(crate) struct BackgroundCapacity {
+    cron: Semaphore,
+    queue: Arc<Semaphore>,
+    events: Semaphore,
+}
+
+impl BackgroundCapacity {
+    pub(crate) fn new() -> Self {
+        Self {
+            cron: Semaphore::new(MAX_CRON_RUNS),
+            queue: Arc::new(Semaphore::new(MAX_QUEUE_CONCURRENCY)),
+            events: Semaphore::new(MAX_EVENT_RUNS),
         }
     }
 }

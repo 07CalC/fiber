@@ -656,6 +656,27 @@ async fn durable_events_fan_out_only_in_the_publisher_namespace_and_retry_only_b
             ("written".into(), "started".into(), 1),
         ],
     );
+    // Delivery state can settle before the handler and invocation log finish.
+    // Wait for all five outcomes before shutdown, which cancels active handlers.
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let finished = fs::read_dir(logs.join("invocations"))
+                .unwrap()
+                .filter(|entry| {
+                    let run = fs::read_to_string(entry.as_ref().unwrap().path()).unwrap();
+                    run.ends_with('\n')
+                        && run.contains("\"trigger\":\"event\"")
+                        && run.contains("\"event\":\"invocation_finished\"")
+                })
+                .count();
+            if finished == 5 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("event invocations did not finish");
     let output = dir.path().join("written/reports").join(format!("{id}.txt"));
     assert_eq!(fs::read_to_string(output).unwrap(), "Daily report");
     assert!(!dir.path().join("different-namespace/reports").exists());

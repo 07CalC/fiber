@@ -271,11 +271,18 @@ fiber deploy apply ./reports --database ./fiber-data/master.sqlite --allow queue
 fiberd ./fiber-data/master.sqlite 127.0.0.1:3000
 ```
 
-From another terminal, use the status command to check activation:
+From another terminal, use the status command to see whether the daemon is
+running and whether the release is pending, active, or failed.
 
 ```sh
 fiber deploy status --database ./fiber-data/master.sqlite
 ```
+
+With the daemon running, use `apply --wait` to wait for activation and get a
+nonzero exit code if the daemon rejects the release or activation times out.
+The first `apply` can run before the daemon starts. From the namespace directory,
+you can omit the project argument and run
+`fiber deploy apply --database ../fiber-data/master.sqlite --allow queue --wait`.
 
 `plan` validates components, checks route conflicts, and lists pending SQL.
 `apply` copies the artifacts to a release directory, provisions workflow
@@ -286,7 +293,10 @@ deployment. Production uses the manifests' `[env]` values.
 Deploy subsequent releases with the same commands while `fiberd` is
 running. Keep workflow IDs stable to reuse their data. Use backward-compatible
 SQL migrations for live upgrades because the previous revision can still
-serve while migrations run. [Daemon activation and storage layout](../fiberd/README.md#control-plane-deployments)
+serve while migrations run. Each workflow database commits independently.
+If a later migration fails, earlier workflow databases can already have the
+new schema while the previous release is still active. See
+[daemon activation and storage layout](../fiberd/README.md#control-plane-deployments).
 
 ## Inspect a local deployment
 

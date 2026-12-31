@@ -1,6 +1,10 @@
 //! The durable handoff between the deployment writer and the running daemon.
 
-use std::path::{Path, PathBuf};
+use std::{
+    fs::{OpenOptions, TryLockError},
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
@@ -36,6 +40,30 @@ impl DeploymentStatus {
                     .as_ref()
                     .is_none_or(|serving| serving.id != desired.id)
             })
+    }
+}
+
+pub(crate) fn daemon_lock_path(master: &Path) -> PathBuf {
+    master.with_extension("daemon.lock")
+}
+
+/// Whether a daemon holds this registry's local service lock.
+///
+/// # Errors
+/// Returns an error if the lock cannot be inspected.
+pub fn daemon_running(master: &Path) -> Result<bool> {
+    let path = daemon_lock_path(master);
+    let lock = match OpenOptions::new().write(true).open(&path) {
+        Ok(lock) => lock,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => {
+            return Err(error).with_context(|| format!("Could not open '{}'", path.display()));
+        }
+    };
+    match lock.try_lock() {
+        Ok(()) => Ok(false),
+        Err(TryLockError::WouldBlock) => Ok(true),
+        Err(TryLockError::Error(error)) => Err(error.into()),
     }
 }
 

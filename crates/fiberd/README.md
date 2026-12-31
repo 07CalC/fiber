@@ -60,12 +60,14 @@ registry snapshot. It publishes the desired release in `master.sqlite`.
 Each release changes one namespace and carries forward the other namespaces
 from the last serving snapshot.
 
-`fiberd` polls the desired release, compiles the candidate, then stops old
-background dispatchers from admitting work and lets their current invocations
-finish. The HTTP listener stays open and in-flight requests keep their
-original snapshot. Incoming requests use the new snapshot after activation.
-The daemon records the serving release or the activation error in
-`master.sqlite`, and starts from the last serving snapshot after a restart.
+`fiberd` polls the desired release, compiles the candidate, then drains
+background dispatchers for the changed namespace. Those dispatchers finish
+their current invocations before handoff. Other namespaces keep processing
+background work. The HTTP listener stays open and in-flight requests keep
+their original snapshot. Incoming requests use the new snapshot after
+activation. The daemon records the serving release or the activation error in
+`master.sqlite`. On startup it can activate a pending release immediately
+and falls back to the last serving snapshot if the candidate fails.
 
 The deployment writer and daemon each take a local lock. Run one daemon per
 registry. Deployment status is available through `fiber deploy status`,
