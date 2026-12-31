@@ -1,0 +1,26 @@
+[Unit]
+Description=Fiber control plane and embedded workflow runtime
+After=network.target
+
+[Service]
+Type=exec
+User=fiber
+Group=fiber
+StateDirectory=fiber-control
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/local/bin/fiber-control /var/lib/fiber-control --management 127.0.0.1:8080 --listen 127.0.0.1:3000 --allow queue
+Restart=on-failure
+RestartSec=2
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=multi-user.target

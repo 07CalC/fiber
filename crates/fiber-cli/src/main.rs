@@ -11,7 +11,7 @@ mod deploy;
 mod dev;
 mod init;
 mod inspect;
-mod registry_writer;
+mod remote;
 
 const USAGE: &str = "Usage: fiber <command>\n\
                      \n\
@@ -59,7 +59,10 @@ async fn main() -> Result<()> {
         [] | ["--help" | "-h"] => println!("{USAGE}"),
         ["init", "--help" | "-h"] => println!("{INIT_USAGE}"),
         ["dev", "--help" | "-h"] => println!("{DEV_USAGE}"),
-        ["deploy"] | ["deploy", "--help" | "-h"] => println!("{}", deploy::USAGE),
+        ["deploy"] | ["deploy", "--help" | "-h"] => {
+            println!("{}\n\n{}", deploy::USAGE, remote::USAGE)
+        }
+        ["deploy", arguments @ ..] if remote_deploy(arguments) => remote::run(arguments).await?,
         ["deploy", arguments @ ..] => deploy::run(arguments).await?,
         ["check", "--help" | "-h"] => println!("{CHECK_USAGE}"),
         ["migrate", "--help" | "-h"] => println!("{MIGRATE_USAGE}"),
@@ -129,4 +132,15 @@ async fn run_dev(mut options: &[&str]) -> Result<()> {
         })
         .await
         .context("Dev service failed")
+}
+
+fn remote_deploy(arguments: &[&str]) -> bool {
+    let has_option = |name: &str| {
+        arguments
+            .iter()
+            .any(|arg| *arg == name || arg.split_once('=').is_some_and(|(flag, _)| flag == name))
+    };
+    arguments.first() == Some(&"bundle")
+        || has_option("--server")
+        || (!has_option("--database") && std::env::var_os("FIBER_SERVER").is_some())
 }

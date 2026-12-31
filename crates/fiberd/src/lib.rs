@@ -10,7 +10,7 @@ mod queue;
 mod registry;
 mod server;
 
-pub use live::serve_deployments;
+pub use live::{RuntimeHandle, serve_deployments, start_embedded};
 pub use migrations::{
     migrate_master_database, migrate_namespace_databases, migrate_workflow_databases,
 };

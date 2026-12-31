@@ -12,7 +12,7 @@ use fiberd::{Registry, Service};
 use rusqlite::Connection;
 use tempfile::NamedTempFile;
 
-use crate::registry_writer::{
+use fiber_deploy::registry_writer::{
     CREATE_DATABASE, WorkflowFiles, ensure_directory, provision_database, write_namespace,
 };
 
