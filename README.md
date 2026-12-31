@@ -52,7 +52,7 @@ history` to inspect recent releases and their activation outcomes.
 For a single Linux host with systemd, see the
 [self-hosting guide](docs/self-hosting.md). The
 [control-plane design](docs/control-plane.md) covers the proposed dashboard,
-management API, and distributed runtime.
+management API, and embedded runtime.
 
 ## Crates
 

@@ -10,7 +10,7 @@ mounted at `/`.
 For a single-host Linux setup with systemd, see the
 [self-hosting guide](../../docs/self-hosting.md). See the
 [control-plane design](../../docs/control-plane.md) for the proposed
-distributed runtime protocol.
+embedded runtime API.
 
 [`migrations/0001_http_registry.sql`](migrations/0001_http_registry.sql) defines
 the initial schema for namespace IDs, plain environment variables, and active
