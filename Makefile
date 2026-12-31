@@ -13,7 +13,7 @@ guests:
 test: guests
 	cargo test
 
-install:
+install-cli:
 	cargo install --path crates/$(CLI) --locked
 
 install-host: install
