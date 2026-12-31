@@ -2,7 +2,7 @@ CLI = fiber-cli
 GUESTS = fiber-guest
 WASM_TARGET = wasm32-wasip2
 
-.PHONY: cli guests test install
+.PHONY: cli guests test install install-host
 
 cli:
 	cargo build --locked -p $(CLI)
@@ -15,3 +15,6 @@ test: guests
 
 install:
 	cargo install --path crates/$(CLI) --locked
+
+install-host: install
+	cargo install --path crates/fiberd --locked

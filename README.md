@@ -49,6 +49,9 @@ Use [`fiber deploy plan` and `fiber deploy apply`](crates/fiber-cli/README.md#de
 to publish prebuilt workflows to a standalone `fiberd`, and `fiber deploy
 history` to inspect recent releases and their activation outcomes.
 
+For a single Linux host with systemd, see the
+[self-hosting guide](docs/self-hosting.md).
+
 ## Crates
 
 | Crate | Start here if you want to… |

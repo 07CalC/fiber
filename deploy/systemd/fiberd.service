@@ -1,0 +1,26 @@
+[Unit]
+Description=Fiber workflow daemon
+After=network.target
+
+[Service]
+Type=exec
+User=fiber
+Group=fiber
+StateDirectory=fiber
+StateDirectoryMode=0750
+UMask=0027
+ExecStart=/usr/local/bin/fiberd /var/lib/fiber/master.sqlite 127.0.0.1:3000
+Restart=on-failure
+RestartSec=2
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -7,6 +7,9 @@ while serving. Each invocation runs in a fresh store
 with its namespace's environment variables and its workflow directory
 mounted at `/`.
 
+For a single-host Linux setup with systemd, see the
+[self-hosting guide](../../docs/self-hosting.md).
+
 [`migrations/0001_http_registry.sql`](migrations/0001_http_registry.sql) defines
 the initial schema for namespace IDs, plain environment variables, and active
 HTTP deployments. [`0002_namespace_names.sql`](migrations/0002_namespace_names.sql)
